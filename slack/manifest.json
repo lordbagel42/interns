@@ -32,6 +32,7 @@
 				"channels:read",
 				"channels:write.topic",
 				"chat:write",
+				"chat:write.public",
 				"chat:write.customize",
 				"chat:write.public",
 				"emoji:read",
