@@ -14,6 +14,7 @@ import { AppConfig } from "./config.ts";
 import { type Intern, Interns, personaOf } from "./db.ts";
 import { makeDesks } from "./desks.ts";
 import { makeElsewhere } from "./elsewhere.ts";
+import { makeEngineers } from "./engineers.ts";
 import { makeFiring } from "./firing.ts";
 import { Github } from "./github.ts";
 import { makeHiring } from "./hiring.ts";
@@ -117,6 +118,7 @@ export class Hr extends Context.Service<
 			const { cast, onboard, onboardingFailed } = yield* makeOnboarding(watchUrl);
 			const { waitlist, letGo } = yield* makeWaitlist({ onShift, lingering, stints, dismiss });
 			const quickReply = yield* makeQuickReply;
+			const { consult } = yield* makeEngineers(watchUrl);
 
 			const fire = yield* makeFiring({ laidOff, roster });
 			// Hiring starts shifts and shifts hire teammates, so hiring reaches shift (defined below) at call time.
@@ -243,6 +245,7 @@ export class Hr extends Context.Service<
 					recall: (question) => Effect.runPromise(memory.recall(question)),
 					team: teamwork(intern),
 					hireTeammate: hireTeammate(intern),
+					askEngineer: (question, context, big) => inOrder(consult(intern, question, context, big)),
 					share: (filename, data, comment) =>
 						inOrder(slack.upload(intern.channel, intern.threadTs, filename, data, comment, p)),
 					handIn: (work) => Effect.runSync(Ref.set(handedIn, work)),

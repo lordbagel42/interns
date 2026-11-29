@@ -112,6 +112,8 @@ export type Desk = {
 	team(request: TeamRequest): Promise<string>;
 	/** A coordinator hires a teammate onto their desk; resolves to what the coordinator hears back. */
 	hireTeammate(job: string, count: number): Promise<string>;
+	/** Calls a senior engineer into the thread; resolves to their answer, or why there is none. */
+	askEngineer(question: string, context: string, big: boolean): Promise<string>;
 	/** Calls a Slack Web API method as the Intern HR bot. Resolves to Slack's response; rejects with Slack's error. */
 	slack(method: string, args: Record<string, unknown>): Promise<unknown>;
 	/** Searches public Slack channels. Resolves to Slack's response; rejects with a reason the intern can act on. */
@@ -200,7 +202,7 @@ export class Office extends Context.Service<
 	static readonly layer = Layer.effect(
 		Office,
 		Effect.gen(function* () {
-			const { spritesToken, dataDir, claudeToken } = yield* AppConfig;
+			const { spritesToken, dataDir } = yield* AppConfig;
 			const llm = yield* Llm;
 			const client = new SpritesClient(Redacted.value(spritesToken));
 			const sprites = yield* Effect.acquireRelease(
@@ -239,7 +241,7 @@ export class Office extends Context.Service<
 			registry.install(
 				defineExtension({
 					name: "intern",
-					tools: internTools({ desks, watches, stopWatches, claudeToken, stepsOf }),
+					tools: internTools({ desks, watches, stopWatches, stepsOf }),
 				}),
 			);
 			const openui = openuiFiles();

@@ -5,6 +5,8 @@ export type Persona = {
 	readonly emoji: string;
 	readonly quirk: string;
 	readonly school: string;
+	/** A senior engineer's job title, which takes the place of "Intern #N" on their badge. Interns have none. */
+	readonly title?: string;
 };
 
 export type Mood = "smug" | "fine" | "panicking" | "failed";
@@ -226,7 +228,7 @@ export const portrait = (p: Pick<Persona, "name" | "number">) => {
 	return `https://api.dicebear.com/9.x/${style}/png?seed=${encodeURIComponent(seed)}&backgroundType=gradientLinear&backgroundColor=ff6b6b,feca57,48dbfb,1dd1a1,ff9ff3,5f27cd,ff9f43,00d2d3,f368e0,54a0ff`;
 };
 
-export const badge = (p: Persona) => `${p.name} (Intern #${p.number.toLocaleString("en-US")})`;
+export const badge = (p: Persona) => `${p.name} (${p.title ?? `Intern #${p.number.toLocaleString("en-US")}`})`;
 
 /**
  * The badge HR prints for a new hire, as an OpenUI card program: their portrait, the intern's details and a link to watch

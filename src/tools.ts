@@ -2,7 +2,6 @@ import { basename } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineTool } from "@earendil-works/pi-durable";
 import { bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { Option, Redacted } from "effect";
 import { searchEmoji } from "./emoji.ts";
 import { type Subscription, WATCH_KINDS, type WatchKind } from "./github.ts";
 import type { Desk, TeamRequest } from "./office.ts";
@@ -30,11 +29,10 @@ export const internTools = (office: {
 	readonly watches: Map<number, Set<Subscription>>;
 	/** Stops a conversation's GitHub subscriptions; returns how many were running. */
 	readonly stopWatches: (conversationId: number) => number;
-	readonly claudeToken: Option.Option<Redacted.Redacted<string>>;
 	/** Everything a conversation has been told, thought, said and run, oldest first. */
 	readonly stepsOf: (conversationId: number) => Promise<ReadonlyArray<Step>>;
 }) => {
-	const { desks, watches, stopWatches, claudeToken, stepsOf } = office;
+	const { desks, watches, stopWatches, stepsOf } = office;
 
 	const say = defineTool({
 		name: "say",
@@ -420,60 +418,23 @@ export const internTools = (office: {
 		},
 	});
 
-	/** The senior engineer: Claude, reached with a Claude Code token. It reads only what the intern sends it. */
-	const askSenior = async (question: string, context: string, big: boolean) => {
-		if (Option.isNone(claudeToken)) return "No senior engineer is in the office today. Solve it yourself.";
-		const res = await fetch("https://api.anthropic.com/v1/messages", {
-			method: "POST",
-			headers: {
-				authorization: `Bearer ${Redacted.value(claudeToken.value)}`,
-				"anthropic-version": "2023-06-01",
-				"anthropic-beta": "oauth-2025-04-20",
-				"content-type": "application/json",
-			},
-			body: JSON.stringify({
-				model: big ? "claude-opus-5-5" : "claude-sonnet-5-5",
-				max_tokens: 4000,
-				// Claude Code tokens only work for requests that identify as Claude Code.
-				system: [
-					{ type: "text", text: "You are Claude Code, Anthropic's official CLI for Claude." },
-					{
-						type: "text",
-						text: "Here you are the senior engineer at Hack Club's Intern HR. An AI intern who works on a Linux computer asks you for help. You cannot run commands or see their files: you see only what they send. Give a direct, correct answer: the cause, the fix, and the exact commands or code. If you need more information, say exactly what to check. Write in ASD-STE100 Simplified Technical English.",
-					},
-				],
-				messages: [{ role: "user", content: `${question}\n\n${context}`.trim() }],
-			}),
-			signal: AbortSignal.timeout(180_000),
-		});
-		const body = (await res.json().catch(() => ({}))) as {
-			content?: Array<{ type: string; text?: string }>;
-			error?: { message?: string };
-		};
-		if (!res.ok)
-			return `The senior engineer is unavailable (${res.status}: ${body.error?.message ?? "no reason"}). Solve it yourself.`;
-		return (
-			body.content?.flatMap((c) => (c.type === "text" && c.text ? [c.text] : [])).join("\n") ||
-			"The senior engineer said nothing."
-		);
-	};
-
 	const seniorEngineer = defineTool({
 		name: "ask_senior_engineer",
 		description:
-			"Ask the senior engineer (Claude) for help when you are stuck: a bug you cannot find, an error you do not understand, a design you are not sure about. They cannot see your computer, so include the code, the exact errors and what you tried. Ask after you try it yourself, not first. Set big to true only for a big, hard problem (a deep bug across many files, an architecture decision); it costs much more.",
+			"Call a senior engineer (Claude) into your thread for help when you are stuck: a bug you cannot find, an error you do not understand, a design you are not sure about. They cannot see your computer, so include the code, the exact errors and what you tried. Ask after you try it yourself, not first. Set big to true only for a big, hard problem (a deep bug across many files, an architecture decision); it costs much more.",
 		parameters: obj({
 			question: str({ description: "What you need to know, in one or two sentences." }),
 			context: str({ description: "The relevant code, commands, exact error output and what you tried." }),
 			big: opt(bool({ description: "True only for a big, hard problem. It goes to a stronger, slower model." })),
 		}),
-		execute: async (args) => ({
+		execute: async (args, api) => ({
 			output: [
 				{
 					type: "text",
-					text: await askSenior(args.question, args.context, args.big === true).catch(
-						(e: unknown) => `The senior engineer did not answer (${String(e)}). Solve it yourself.`,
-					),
+					text: await (
+						desks.get(api.conversationId)?.askEngineer(args.question, args.context, args.big === true) ??
+						Promise.resolve("Nobody is listening right now; keep working.")
+					).catch((e: unknown) => `The senior engineer did not answer (${String(e)}). Solve it yourself.`),
 				},
 			],
 		}),
