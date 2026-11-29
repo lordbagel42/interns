@@ -22,6 +22,8 @@ export class AppConfig extends Context.Service<
 		readonly maxInterns: number;
 		/** Amp webhook that interns' bug reports go to; reports are refused without it. */
 		readonly feedbackUrl: Option.Option<Redacted.Redacted>;
+		/** Extra Slack user IDs, besides raygen, allowed to file a BUGREPORT in an intern's thread. */
+		readonly bugreportUsers: ReadonlyArray<string>;
 		/** Honcho, where HR remembers people and past internships; memory is off without a key. */
 		readonly honcho: Option.Option<{
 			readonly key: Redacted.Redacted;
@@ -51,6 +53,15 @@ export const AppConfigLive = Layer.effect(
 			// Matches the Sprites Free plan's 3 Sprites, so working interns alone never fill every desk.
 			maxInterns: yield* Config.Int("MAX_INTERNS").pipe(Config.withDefault(3)),
 			feedbackUrl: yield* Config.option(Config.Redacted("INTERN_FEEDBACK_URL")),
+			bugreportUsers: yield* Config.String("BUGREPORT_USERS").pipe(
+				Config.withDefault(""),
+				Config.map((ids) =>
+					ids
+						.split(",")
+						.map((id) => id.trim())
+						.filter((id) => id !== ""),
+				),
+			),
 			honcho: Option.map(yield* Config.option(Config.Redacted("HONCHO_API_KEY")), (key) => ({
 				key,
 				workspace: "hack-club-interns",
