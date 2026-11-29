@@ -4,7 +4,7 @@ import { AppConfig } from "./config.ts";
 import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
 import { Llm } from "./llm.ts";
 import { Memory } from "./memory.ts";
-import { type HandIn, type Issue, Office, type RunOutcome } from "./office.ts";
+import { type HandIn, type Issue, Office, type RunOutcome, type Desk as Tools } from "./office.ts";
 import {
 	badge,
 	EMOJI,
@@ -25,6 +25,11 @@ import { toolTitle } from "./timeline.ts";
 
 /** raygen's Slack user ID: their BUGREPORT in an intern's thread files a bug report. */
 const MAINTAINER = "U08R4KDL6UF";
+
+/** HR's wording at the start of each stint's assignment; steers are inputs too, so the timeline is split on this. */
+const STINT_START = /What HR understood the task to be|You've been rehired/;
+
+const BACK_FROM_RESTART = `[HR] The office lost power for a moment (the front desk restarted), which interrupted you. Your last command may have been cut off partway: check what state things are in, then carry on with your task. Your shift continues.`;
 
 /** How long one stint may run before HR lets the intern go with cause. */
 const SHIFT = "15 minutes";
@@ -363,11 +368,7 @@ export class Hr extends Context.Service<
 							// From the stint's assignment on; steers are inputs too, so look for HR's wording.
 							planBlocks(
 								title,
-								steps.slice(
-									steps.findLastIndex(
-										(s) => s.kind === "input" && /What HR understood the task to be|You've been rehired/.test(s.text),
-									) + 1,
-								),
+								steps.slice(steps.findLastIndex((s) => s.kind === "input" && STINT_START.test(s.text)) + 1),
 								done,
 								watch,
 							),
@@ -381,55 +382,74 @@ export class Hr extends Context.Service<
 						Effect.ignore,
 					);
 				const live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
-				const outcome = yield* office
-					.work(intern.conversationId, input, {
-						say: (text) =>
-							Effect.runPromise(
-								slack
-									.post(intern.channel, intern.threadTs, text, p)
-									.pipe(
-										Effect.ignore,
-										Effect.andThen(memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, text)),
-									),
-							),
-						recall: (question) => Effect.runPromise(memory.recall(question)),
-						share: (filename, data, comment) =>
-							Effect.runPromise(
-								slack.upload(intern.channel, intern.threadTs, filename, data, `${badge(p)}: ${comment}`),
-							),
-						handIn: (work) => Effect.runSync(Ref.set(handedIn, work)),
-						report: (issue) => Effect.runPromise(report(intern, issue, "intern")),
-						card: (program) =>
-							Effect.runPromise(
-								slack.card(intern.channel, intern.threadTs, program, p).pipe(
-									Effect.as("Posted the card."),
-									Effect.catchTag("SlackError", (e) =>
-										Effect.succeed(
-											e.method === "card"
-												? `The card has errors, so nothing was posted. Fix them and call card again:\n${e.message}`
-												: `Slack refused the card: ${e.message}`,
-										),
+				const desk: Tools = {
+					say: (text) =>
+						Effect.runPromise(
+							slack
+								.post(intern.channel, intern.threadTs, text, p)
+								.pipe(
+									Effect.ignore,
+									Effect.andThen(memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, text)),
+								),
+						),
+					recall: (question) => Effect.runPromise(memory.recall(question)),
+					share: (filename, data, comment) =>
+						Effect.runPromise(slack.upload(intern.channel, intern.threadTs, filename, data, `${badge(p)}: ${comment}`)),
+					handIn: (work) => Effect.runSync(Ref.set(handedIn, work)),
+					report: (issue) => Effect.runPromise(report(intern, issue, "intern")),
+					card: (program) =>
+						Effect.runPromise(
+							slack.card(intern.channel, intern.threadTs, program, p).pipe(
+								Effect.as("Posted the card."),
+								Effect.catchTag("SlackError", (e) =>
+									Effect.succeed(
+										e.method === "card"
+											? `The card has errors, so nothing was posted. Fix them and call card again:\n${e.message}`
+											: `Slack refused the card: ${e.message}`,
 									),
 								),
 							),
-					})
-					.pipe(
-						Effect.timeout(SHIFT),
-						Effect.catchTag("TimeoutError", () =>
-							Effect.succeed<RunOutcome>({
-								ok: false,
-								lastAnswer: undefined,
-								reason: "ran out of time",
-							}),
 						),
-						Effect.catchTag("OfficeError", (e) =>
-							Effect.succeed<RunOutcome>({
-								ok: false,
-								lastAnswer: undefined,
-								reason: e.message,
-							}),
-						),
-					);
+				};
+				// A restart can cut off a command mid-run, which ends the intern's run without a hand-in. Rejoining waits for
+				// anything Pi Durable resumed, then puts the intern back to work instead of firing them for handing in nothing.
+				const handedInThisStint = office.timeline(intern.conversationId).pipe(
+					Effect.map((steps) =>
+						steps
+							.slice(steps.findLastIndex((s) => s.kind === "input" && STINT_START.test(s.text)) + 1)
+							.some((s) => s.kind === "tool" && s.name === "hand_in"),
+					),
+					Effect.orElseSucceed(() => false),
+				);
+				const outcome = yield* (
+					input !== undefined
+						? office.work(intern.conversationId, input, desk)
+						: office.work(intern.conversationId, undefined, desk).pipe(
+								Effect.flatMap((resumed) =>
+									Effect.gen(function* () {
+										if ((yield* Ref.get(handedIn)) || (yield* handedInThisStint)) return resumed;
+										yield* Effect.logInfo(`putting ${badge(p)} back to work after a restart`);
+										return yield* office.work(intern.conversationId, BACK_FROM_RESTART, desk);
+									}),
+								),
+							)
+				).pipe(
+					Effect.timeout(SHIFT),
+					Effect.catchTag("TimeoutError", () =>
+						Effect.succeed<RunOutcome>({
+							ok: false,
+							lastAnswer: undefined,
+							reason: "ran out of time",
+						}),
+					),
+					Effect.catchTag("OfficeError", (e) =>
+						Effect.succeed<RunOutcome>({
+							ok: false,
+							lastAnswer: undefined,
+							reason: e.message,
+						}),
+					),
+				);
 				stints.delete(intern.number);
 				yield* Fiber.interrupt(live);
 				// A hand-in made before a restart reached a desk that no longer exists; read it back from the transcript.
