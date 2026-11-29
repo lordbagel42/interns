@@ -123,14 +123,15 @@ export const badgeCard = (
 	// A made-up barcode, the same for the same intern.
 	const bars = [...`${p.name}${p.number}`].map((c) => "▌│║▍█"[c.charCodeAt(0) % 5]).join("");
 	const photo = `https://api.dicebear.com/9.x/notionists/png?seed=${encodeURIComponent(`${p.name}-${p.number}`)}&backgroundColor=b6e3f4,c0aede,d1d4f9,ffd5dc,ffdfbf`;
-	return `root = Root([header, front, side, barcode, actions])
+	// Few blocks and no Fields grid, which Slack stacks into one tall column on narrow screens. "#11" would turn into a
+	// link to a channel named 11, so the number goes without it.
+	return `root = Root([header, face, barcode, actions])
 $back = false
-header = Header(${s(o.rehires > 0 ? `INTERN · REISSUED BADGE (REHIRE #${o.rehires})` : "INTERN · TEMPORARY BADGE")})
-front = Section(${s(`*${p.name}*\n:${p.emoji}: Intern #${p.number.toLocaleString("en-US")}\n_${p.school}_`)}, Image(${s(photo)}, ${s(`ID photo of ${p.name}`)}))
-details = Fields([Field("Supervisor", ${s(o.supervisor)}), Field("Desk", ${s(o.desk)}), Field("Issued", ${s(`<!date^${issued}^{date_short_pretty}|today>`)}), Field("Expires", "When the task is done"), Field("Clearance", "Escorted at all times"), Field("Badge ID", ${s(`\`${id}\``)})])
-side = $back ? backSide : details
+header = Header(${s(o.rehires > 0 ? `INTERN · REISSUED BADGE (REHIRE ${o.rehires})` : "INTERN · TEMPORARY BADGE")})
+face = $back ? backSide : front
+front = Section(${s(`*${p.name}* :${p.emoji}:\nIntern ${p.number.toLocaleString("en-US")} · _${p.school}_\n*Supervisor:* ${o.supervisor} · *Desk:* ${o.desk}`)}, Image(${s(photo)}, ${s(`ID photo of ${p.name}`)}))
 backSide = Section(${s(`*Known issues:* ${p.quirk}\n*If found, return to:* Intern HR, front desk\n*Emergency contact:* ${o.supervisor}`)})
-barcode = Context(${s(`${bars}  ${id} · valid for one task · non-transferable`)})
+barcode = Context(${s(`${bars}  \`${id}\` · issued <!date^${issued}^{date_short_pretty}|today> · expires when the task is done · escorted at all times`)})
 actions = Actions([Button($back ? "Flip to front" : "Flip badge", Action([@Set($back, !$back)])), LinkButton(${s(`Watch ${p.name} work`)}, ${s(o.watchUrl)})])`;
 };
 
