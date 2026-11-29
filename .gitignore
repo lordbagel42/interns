@@ -3,3 +3,4 @@ node_modules/
 *.sqlite-*
 .env
 slack/.slack/cache/
+web/dist/

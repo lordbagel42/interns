@@ -7,7 +7,7 @@
 	},
 	"files": {
 		"ignoreUnknown": false,
-		"includes": ["**", "!slack/.slack", "!.amp"]
+		"includes": ["**", "!slack/.slack", "!.amp", "!web/src/lib/components/ui", "!web/src/lib/utils.ts"]
 	},
 	"formatter": {
 		"enabled": true,
@@ -31,6 +31,28 @@
 			"source": {
 				"organizeImports": "on"
 			}
+		}
+	},
+	"overrides": [
+		{
+			"includes": ["**/*.svelte"],
+			"linter": {
+				"rules": {
+					"style": {
+						"useConst": "off",
+						"useImportType": "off"
+					},
+					"correctness": {
+						"noUnusedVariables": "off",
+						"noUnusedImports": "off"
+					}
+				}
+			}
+		}
+	],
+	"css": {
+		"parser": {
+			"tailwindDirectives": true
 		}
 	}
 }
