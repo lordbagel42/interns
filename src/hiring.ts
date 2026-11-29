@@ -1,5 +1,5 @@
 import { Effect, Fiber, Option, Semaphore } from "effect";
-import { assignment, coordinatorBrief, teammateBrief } from "./briefs.ts";
+import { assignment, coordinatorBrief, STINT_START, teammateBrief } from "./briefs.ts";
 import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
 import { Mailroom } from "./mailroom.ts";
 import { Memory } from "./memory.ts";
@@ -388,5 +388,19 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 				return { former };
 			});
 
-		return { hire, rehire, hireTeammate, teammateFor, findFormer };
+		/**
+		 * Whether the thread's working intern already has `text` in the assignment that started their stint. Their
+		 * assignment quotes the thread as it was at the hire, so a message that waited for the hire is often in it.
+		 */
+		const inAssignment = (channel: string, threadTs: string, text: string) =>
+			Effect.gen(function* () {
+				const hired = Option.getOrUndefined(yield* interns.byThread(channel, threadTs));
+				const snippet = text.trim().slice(0, 200);
+				if (hired?.status !== "working" || !snippet) return false;
+				const steps = yield* office.timeline(hired.conversationId).pipe(Effect.orElseSucceed(() => []));
+				const start = steps.findLast((s) => s.kind === "input" && STINT_START.test(s.text));
+				return start?.kind === "input" && start.text.includes(snippet);
+			});
+
+		return { hire, rehire, hireTeammate, teammateFor, findFormer, inAssignment };
 	});

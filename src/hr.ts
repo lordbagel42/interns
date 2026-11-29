@@ -127,7 +127,7 @@ export class Hr extends Context.Service<
 
 			const fire = yield* makeFiring({ laidOff, roster, exitInterview });
 			// Hiring starts shifts and shifts hire teammates, so hiring reaches shift (defined below) at call time.
-			const { hire, rehire, hireTeammate, teammateFor, findFormer } = yield* makeHiring({
+			const { hire, rehire, hireTeammate, teammateFor, findFormer, inAssignment } = yield* makeHiring({
 				watchUrl,
 				nextNumber,
 				cast,
@@ -769,6 +769,7 @@ export class Hr extends Context.Service<
 				if (pending && !newRequest) {
 					yield* decide("waiting for this thread's hire, then routing it again");
 					yield* Deferred.await(pending);
+					if (yield* inAssignment(event.channel, threadTs, text)) return yield* decide("already in the assignment");
 					return yield* route(event);
 				}
 				const gate = yield* Deferred.make<void>();
