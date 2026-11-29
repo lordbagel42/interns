@@ -887,7 +887,8 @@ export class Hr extends Context.Service<
 					}
 				}
 
-				const rehireMatch = /\brehire\s+(?:intern\s+)?#?([\d,]+|[a-z]+)\b(.*)$/is.exec(
+				// Only a message that opens with "rehire" is a rehire; "i can rehire them" is just talk.
+				const rehireMatch = /^\s*rehire\s+(?:intern\s+)?#?([\d,]+|[a-z]+)\b(.*)$/is.exec(
 					text.replace(/<@[A-Z0-9]+>/g, ""),
 				);
 				if (rehireMatch) {
