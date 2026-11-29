@@ -22,6 +22,8 @@ Read https://raw.githubusercontent.com/lordbagel42/interns/main/SELFHOST.md and 
 
 [SELFHOST.md](SELFHOST.md) is the whole guide. You need a Slack workspace, a Fly.io account, a Fireworks AI key and a spare GitHub account for the interns. Every setting is an environment variable, so your fork stays identical to this repository, and a workflow in it pulls in each update and deploys it.
 
+When setup goes wrong, your agent shows you a report and, when you agree, opens a public [issue](https://github.com/lordbagel42/interns/issues) here from your GitHub account. An Amp agent picks up every new issue and answers on it.
+
 ## Work on it
 
 ```sh
