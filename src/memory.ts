@@ -29,6 +29,8 @@ export class Memory extends Context.Service<
 		remember(channel: string, threadTs: string, from: Speaker, text: string): Effect.Effect<void>;
 		/** Answers a question from everything remembered, or undefined when nothing relevant is known. */
 		recall(question: string): Effect.Effect<string | undefined>;
+		/** Honcho's peer card and representation of one person, by Slack username; undefined when it knows nothing. */
+		context(handle: string): Effect.Effect<string | undefined>;
 	}
 >()("interns/Memory") {
 	static readonly layer = Layer.effect(
@@ -36,7 +38,11 @@ export class Memory extends Context.Service<
 		Effect.gen(function* () {
 			const { honcho } = yield* AppConfig;
 			if (Option.isNone(honcho))
-				return Memory.of({ remember: () => Effect.void, recall: () => Effect.succeed(undefined) });
+				return Memory.of({
+					remember: () => Effect.void,
+					recall: () => Effect.succeed(undefined),
+					context: () => Effect.succeed(undefined),
+				});
 			const client = new Honcho({
 				workspaceId: honcho.value.workspace,
 				apiKey: Redacted.value(honcho.value.key),
@@ -70,6 +76,25 @@ export class Memory extends Context.Service<
 						Effect.timeout("25 seconds"),
 						Effect.map((answer) => answer?.trim() || undefined),
 						Effect.catchCause((cause) => Effect.logWarning("recalling failed", cause).pipe(Effect.as(undefined))),
+					),
+				context: (handle) =>
+					Effect.tryPromise(async () => {
+						const id = peerId(handle);
+						if (!id) return undefined;
+						const context = await (await client.peer(id)).context({
+							searchQuery: "preferences, communication style, and requests to interns",
+							searchTopK: 20,
+						});
+						const card = context.peerCard?.length
+							? `Peer card:\n${context.peerCard.map((line) => `- ${line}`).join("\n")}`
+							: "";
+						const representation = context.representation?.trim() ? `Representation:\n${context.representation}` : "";
+						return [card, representation].filter(Boolean).join("\n\n") || undefined;
+					}).pipe(
+						Effect.timeout("20 seconds"),
+						Effect.catchCause((cause) =>
+							Effect.logWarning(`reading what Honcho knows about ${handle} failed`, cause).pipe(Effect.as(undefined)),
+						),
 					),
 			});
 		}),
