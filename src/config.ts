@@ -22,6 +22,10 @@ export class AppConfig extends Context.Service<
 		readonly maxInterns: number;
 		/** Amp webhook that interns' bug reports go to; reports are refused without it. */
 		readonly feedbackUrl: Option.Option<Redacted.Redacted>;
+		/** Where HR reads GitHub events for interns' subscriptions; a gateway base URL works here too. */
+		readonly githubApiBase: string;
+		/** Read-only GitHub token for those subscriptions; watching is off without one. */
+		readonly githubToken: Option.Option<Redacted.Redacted>;
 		/** Honcho, where HR remembers people and past internships; memory is off without a key. */
 		readonly honcho: Option.Option<{
 			readonly key: Redacted.Redacted;
@@ -51,6 +55,8 @@ export const AppConfigLive = Layer.effect(
 			// Matches the Sprites Free plan's 3 Sprites, so working interns alone never fill every desk.
 			maxInterns: yield* Config.Int("MAX_INTERNS").pipe(Config.withDefault(3)),
 			feedbackUrl: yield* Config.option(Config.Redacted("INTERN_FEEDBACK_URL")),
+			githubApiBase: yield* Config.String("GITHUB_API_BASE").pipe(Config.withDefault("https://api.github.com")),
+			githubToken: yield* Config.option(Config.Redacted("GITHUB_TOKEN")),
 			honcho: Option.map(yield* Config.option(Config.Redacted("HONCHO_API_KEY")), (key) => ({
 				key,
 				workspace: "hack-club-interns",

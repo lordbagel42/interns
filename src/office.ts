@@ -19,6 +19,7 @@ import { createSpritesExtension, SpritesEnvPool } from "@flydotio/pi-durable-spr
 import { systemPrompt } from "@openuidev/channels/slack";
 import { Context, Effect, Layer, Redacted, Schema } from "effect";
 import { AppConfig } from "./config.ts";
+import { type Subscription, WATCH_KINDS, type WatchKind, type WatchRequest } from "./github.ts";
 import { Llm, PROVIDER } from "./llm.ts";
 import type { Mood } from "./persona.ts";
 import { describeStep, type Step, statsOf, toSteps } from "./timeline.ts";
@@ -86,6 +87,8 @@ export type Desk = {
 	card(program: string): Promise<string>;
 	/** Asks HR's memory of people and past internships; undefined when it knows nothing relevant. */
 	recall(question: string): Promise<string | undefined>;
+	/** Listens for new GitHub events and delivers each to the intern as a message between its tool calls. */
+	watch(request: WatchRequest): Promise<Subscription>;
 };
 
 /** A snapshot of a Sprite's health for bug reports; never fails the command, so partial output still arrives. */
@@ -164,6 +167,15 @@ export class Office extends Context.Service<
 				(pool) => Effect.sync(() => pool.close()),
 			);
 			const desks = new Map<number, Desk>();
+			/** GitHub subscriptions per conversation, stopped when the shift ends so nothing polls for a fired intern. */
+			const watches = new Map<number, Set<Subscription>>();
+			const stopWatches = (conversationId: number): number => {
+				const running = watches.get(conversationId);
+				watches.delete(conversationId);
+				if (!running) return 0;
+				for (const sub of running) sub.stop();
+				return running.size;
+			};
 
 			const say = defineTool({
 				name: "say",
@@ -358,13 +370,88 @@ export class Office extends Context.Service<
 				},
 			});
 
+			const watchGithub = defineTool({
+				name: "github_watch",
+				description: `Listen for new GitHub events in a repo and get each one as a [GitHub] message between your tool calls: new comments on issues and pull requests, new or updated issues, new or updated pull requests. Read-only and polled every ${"15"} seconds; no webhook and no token on your computer. A subscription lasts until you hand in, until you call github_unwatch, or until it runs out.`,
+				parameters: obj({
+					repo: str({ description: "owner/repo, e.g. lordbagel42/interns. A github.com URL works too." }),
+					kinds: opt(
+						str({
+							description: "Comma-separated: comments, issues, pulls. Default: comments.",
+						}),
+					),
+					author: opt(
+						str({
+							description: "Only events made by this GitHub login, e.g. raygen. Default: anyone.",
+						}),
+					),
+					seconds: opt(int({ description: "How long to listen, 15 to 600 seconds. Default: 300." })),
+				}),
+				execute: async (args, api) => {
+					const reply = (text: string) => ({ output: [{ type: "text" as const, text }] });
+					const aliases: Record<string, WatchKind> = {
+						comment: "comments",
+						comments: "comments",
+						issue: "issues",
+						issues: "issues",
+						pr: "pulls",
+						prs: "pulls",
+						pull: "pulls",
+						pulls: "pulls",
+					};
+					const asked = (args.kinds ?? "comments")
+						.split(",")
+						.map((k) => k.trim().toLowerCase())
+						.filter((k) => k.length > 0);
+					const kinds = WATCH_KINDS.filter((kind) => asked.some((a) => aliases[a] === kind));
+					if (kinds.length === 0)
+						return reply(`I don't know those events ("${args.kinds}"). Use some of: ${WATCH_KINDS.join(", ")}.`);
+					const desk = desks.get(api.conversationId);
+					if (!desk) return reply("Nobody is listening right now; keep working.");
+					const started = await desk
+						.watch({ repo: args.repo, kinds, author: args.author, seconds: args.seconds ?? 300 })
+						.then(
+							(value) => ({ ok: true as const, value }),
+							(e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) }),
+						);
+					if (started.ok) {
+						const running = watches.get(api.conversationId) ?? new Set<Subscription>();
+						running.add(started.value);
+						watches.set(api.conversationId, running);
+					}
+					return started.ok
+						? reply(
+								`Watching ${started.value.repo} for new ${kinds.join(", ")}. Each event arrives as a [GitHub] message between your tool calls.`,
+							)
+						: reply(`Couldn't subscribe: ${started.error}`);
+				},
+			});
+
+			const watchStop = defineTool({
+				name: "github_unwatch",
+				description:
+					"Stop every GitHub subscription you started. Handing in stops them anyway; use this when you've seen the event you were waiting for.",
+				parameters: obj({}),
+				execute: async (_args, api) => {
+					const stopped = stopWatches(api.conversationId);
+					return {
+						output: [
+							{
+								type: "text",
+								text: stopped === 0 ? "You had no subscriptions running." : `Stopped ${stopped} subscription(s).`,
+							},
+						],
+					};
+				},
+			});
+
 			const registry = createRegistry();
 			registry.install(CodingTools);
 			registry.install(createSpritesExtension());
 			registry.install(
 				defineExtension({
 					name: "intern",
-					tools: [say, shareFile, handIn, reportIssue, myStats, myHistory, card, recall],
+					tools: [say, shareFile, handIn, reportIssue, myStats, myHistory, card, recall, watchGithub, watchStop],
 				}),
 			);
 			const openui = openuiFiles();
@@ -527,7 +614,15 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) fs.
 							lastAnswer,
 							reason: settled.status === "done" ? undefined : String((settled as { reason?: unknown }).reason ?? ""),
 						};
-					}).pipe(Effect.ensuring(Effect.sync(() => desks.delete(conversationId)))),
+					}).pipe(
+						Effect.ensuring(
+							Effect.sync(() => {
+								// A shift that ends stops its GitHub subscriptions, and so does a hand-in.
+								stopWatches(conversationId);
+								desks.delete(conversationId);
+							}),
+						),
+					),
 				timeline: (conversationId) =>
 					conversation(conversationId).pipe(
 						Effect.flatMap((c) =>
@@ -545,7 +640,10 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) fs.
 						),
 					),
 				abort: (conversationId) =>
-					conversation(conversationId).pipe(Effect.flatMap((c) => op("abort", () => c.abort(context)))),
+					Effect.sync(() => stopWatches(conversationId)).pipe(
+						Effect.andThen(conversation(conversationId)),
+						Effect.flatMap((c) => op("abort", () => c.abort(context))),
+					),
 				steer: (conversationId, text) =>
 					conversation(conversationId).pipe(
 						Effect.flatMap((c) =>

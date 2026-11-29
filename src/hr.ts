@@ -15,6 +15,7 @@ import {
 } from "effect";
 import { AppConfig } from "./config.ts";
 import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
+import { Github } from "./github.ts";
 import { Llm } from "./llm.ts";
 import { Memory } from "./memory.ts";
 import { type HandIn, type Issue, Office, type RunOutcome, type Desk as Tools } from "./office.ts";
@@ -151,6 +152,7 @@ export class Hr extends Context.Service<
 			const slack = yield* Slack;
 			const office = yield* Office;
 			const memory = yield* Memory;
+			const github = yield* Github;
 			const interns = yield* Interns;
 			const llm = yield* Llm;
 			const seats = yield* Semaphore.make(maxInterns);
@@ -462,6 +464,28 @@ export class Hr extends Context.Service<
 				let live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
 				const desk: Tools = {
 					say: (text) => inOrder(post(text)),
+					// GitHub events arrive like a thread reply would: between tool calls, or in the mailbox once they've handed in.
+					watch: (request) =>
+						Effect.runPromise(
+							github
+								.watch(request, (event) =>
+									Effect.runPromise(
+										Effect.gen(function* () {
+											const mailbox = lingering.get(intern.number);
+											if (mailbox) {
+												yield* Queue.offer(
+													mailbox,
+													`${event.text}\n\nYou're still here after handing in: do whatever this needs, then call hand_in again.`,
+												);
+												return;
+											}
+											const steered = yield* office.steer(intern.conversationId, event.text);
+											if (!steered) yield* Effect.logInfo(`github event for ${badge(p)} had nobody to steer`);
+										}),
+									),
+								)
+								.pipe(Effect.mapError((e) => new Error(e.message))),
+						),
 					recall: (question) => Effect.runPromise(memory.recall(question)),
 					share: (filename, data, comment) =>
 						inOrder(slack.upload(intern.channel, intern.threadTs, filename, data, comment, p)),
