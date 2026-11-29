@@ -189,9 +189,14 @@ export class Hr extends Context.Service<
 					);
 				// What the intern writes outside its tools shows as its message on the transcript page, so it goes in the
 				// thread too. Text from before this shift started (a restart's rejoin) was already relayed.
+				// After a restart, what the intern said earlier counts as said too, so a hand-in repeating it isn't posted again.
 				const relayed = new Set<string>();
 				for (const s of yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => [])))
-					if (s.kind === "text") relayed.add(s.id);
+					if (s.kind === "text") {
+						relayed.add(s.id);
+						if (s.at >= start) relayedText.add(s.text);
+					} else if (s.kind === "tool" && s.name === "say" && s.at >= start)
+						relayedText.add(String((s.args as { text?: unknown } | undefined)?.text ?? ""));
 				const relayLock = yield* Semaphore.make(1);
 				const relay = relayLock.withPermits(1)(
 					office.timeline(intern.conversationId).pipe(
@@ -411,6 +416,7 @@ export class Hr extends Context.Service<
 				let outcome: RunOutcome;
 				while (true) {
 					const runStart = next === undefined ? start : Date.now();
+					const saidBefore = relayedText.size;
 					outcome = yield* run(next);
 					yield* Fiber.interrupt(live);
 					// A hand-in made before a restart reached a desk that no longer exists; read it back from the transcript.
@@ -453,10 +459,12 @@ export class Hr extends Context.Service<
 					const followUp = next !== undefined && next !== input;
 					// An empty result means the intern answered in the thread, so its last answer stands in for it. Either is
 					// posted unless the intern already said it word for word; a "say" status line doesn't swallow a hand-in.
+					// A follow-up's hand-in is only a recap when the intern already answered in the thread during it.
 					const answer = work?.result.trim() ? work.result : outcome.lastAnswer;
 					if (
 						!halted &&
 						!lingeredBefore &&
+						!(followUp && relayedText.size > saidBefore) &&
 						answer?.trim() &&
 						!relayedText.has(answer) &&
 						!relayedText.has(answer.trim())
@@ -638,7 +646,7 @@ export class Hr extends Context.Service<
 								if (mailbox) {
 									yield* Queue.offer(
 										mailbox,
-										`[Slack] ${who} (${role}) replied in your thread after you handed in. You're still here: do what they ask, then call hand_in again.\n${text}`,
+										`[Slack] ${who} (${role}) replied in your thread after you handed in. You're still here: do what they ask, then call hand_in again. If you answered in the thread, that answer is all they see: the hand-in isn't posted, so don't recap it there.\n${text}`,
 									);
 									heard = true;
 									continue;
