@@ -29,6 +29,10 @@ export class AppConfig extends Context.Service<
 		readonly maxInterns: number;
 		/** Amp webhook that interns' bug reports go to; reports are refused without it. */
 		readonly feedbackUrl: Option.Option<Redacted.Redacted>;
+		/** Where HR reads GitHub events for interns' subscriptions; a gateway base URL works here too. */
+		readonly githubApiBase: string;
+		/** Read-only GitHub token for those subscriptions; watching is off without one. */
+		readonly githubToken: Option.Option<Redacted.Redacted>;
 		/** Extra Slack user IDs, besides raygen, allowed to file a BUGREPORT in an intern's thread. */
 		readonly bugreportUsers: ReadonlyArray<string>;
 		/** Extra Slack user IDs, besides raygen, allowed to hire or rehire an intern. Empty means anyone can hire. */
@@ -62,6 +66,8 @@ export const AppConfigLive = Layer.effect(
 			// Matches the Sprites Free plan's 3 Sprites, so working interns alone never fill every desk.
 			maxInterns: yield* Config.Int("MAX_INTERNS").pipe(Config.withDefault(3)),
 			feedbackUrl: yield* Config.option(Config.Redacted("INTERN_FEEDBACK_URL")),
+			githubApiBase: yield* Config.String("GITHUB_API_BASE").pipe(Config.withDefault("https://api.github.com")),
+			githubToken: yield* Config.option(Config.Redacted("GITHUB_TOKEN")),
 			hireUsers: yield* Config.String("HIRE_USERS").pipe(
 				// raygen, niko and Parker Rupe, when HIRE_USERS says nothing else. See HIRE_USERS_DEFAULT.
 				Config.withDefault(HIRE_USERS_DEFAULT),
