@@ -14,6 +14,9 @@ export const makeDesks = Effect.gen(function* () {
 
 	const deskNames = Array.from({ length: maxInterns }, (_, i) => `intern-desk-${i + 1}`);
 	const deskLock = yield* Semaphore.make(1);
+	/** Desks whose golden checkpoint is being made again; nobody can claim them meanwhile. */
+	const refreshing = new Set<string>();
+	const refreshLock = yield* Semaphore.make(1);
 
 	/**
 	 * Takes a desk for intern `number`: an empty one, or else the one whose occupant was fired longest ago, who retires
@@ -31,7 +34,7 @@ export const makeDesks = Effect.gen(function* () {
 					const at = (d: Desk) => (d.occupant === null ? undefined : people.get(d.occupant));
 					// A team shares one desk: it stays busy while anyone at it is still working.
 					const busy = new Set(everyone.filter((i) => i.status === "working").map((i) => i.sprite));
-					const free = desks.filter((d) => !busy.has(d.name));
+					const free = desks.filter((d) => !busy.has(d.name) && !refreshing.has(d.name));
 					const pick =
 						free.find((d) => at(d) === undefined) ??
 						free.toSorted((x, y) => (at(x)?.firedAt ?? 0) - (at(y)?.firedAt ?? 0))[0];
@@ -68,14 +71,51 @@ export const makeDesks = Effect.gen(function* () {
 	});
 
 	/**
-	 * Makes sure every desk exists: creates the missing ones, installs the dev tools, and checkpoints them as golden.
-	 * Sprites left over from before desks existed make room as their interns get fired.
+	 * Brings a desk set up with an older provision.sh up to date: once nobody works there, takes it out of service, runs
+	 * the current provision.sh on its golden checkpoint and saves the result as the new golden. The fired intern still on
+	 * it retires, as when their desk goes to a new hire. One desk at a time, so the others keep taking hires.
+	 */
+	const refresh = (desk: Desk) =>
+		Effect.gen(function* () {
+			if (yield* office.goldenIsCurrent(desk.name, desk.golden)) return;
+			yield* refreshLock.withPermits(1)(
+				Effect.gen(function* () {
+					/** The desk as it is when it frees up, taken out of service; undefined while someone works there. */
+					const takeOut = deskLock.withPermits(1)(
+						Effect.gen(function* () {
+							const now = (yield* interns.desks).find((d) => d.name === desk.name) ?? desk;
+							const everyone = yield* interns.all;
+							if (everyone.some((i) => i.status === "working" && i.sprite === now.name)) return undefined;
+							const occupant = everyone.find((i) => i.number === now.occupant && i.status === "fired");
+							if (occupant) yield* interns.update(occupant.number, { status: "retired" });
+							yield* interns.saveDesk({ ...now, occupant: null });
+							refreshing.add(now.name);
+							return now;
+						}),
+					);
+					let now = yield* takeOut;
+					while (!now) {
+						yield* Effect.sleep("30 seconds");
+						now = yield* takeOut;
+					}
+					yield* Effect.logInfo(`${desk.name} has an older setup; running provision.sh on it again`);
+					const golden = yield* office.refreshDesk(now.name, now.golden);
+					yield* interns.saveDesk({ name: desk.name, golden, occupant: null });
+					yield* Effect.logInfo(`${desk.name} is up to date (golden ${golden})`);
+				}).pipe(Effect.ensuring(Effect.sync(() => refreshing.delete(desk.name)))),
+			);
+		}).pipe(Effect.catchTag("OfficeError", (e) => Effect.logError(`refreshing ${desk.name} failed: ${e.message}`)));
+
+	/**
+	 * Makes sure every desk exists and is up to date: creates the missing ones, installs the dev tools, and checkpoints
+	 * them as golden. Sprites left over from before desks existed make room as their interns get fired.
 	 */
 	const furnish = Effect.forEach(
 		deskNames,
 		(name) =>
 			Effect.gen(function* () {
-				if ((yield* interns.desks).some((d) => d.name === name)) return;
+				const existing = (yield* interns.desks).find((d) => d.name === name);
+				if (existing) return yield* refresh(existing);
 				while (true) {
 					yield* Effect.logInfo(`setting up ${name}`);
 					const golden = yield* office.setUpDesk(name).pipe(

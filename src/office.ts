@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
@@ -37,6 +38,8 @@ export class NoDesk extends Schema.TaggedError<NoDesk>()("NoDesk", {
 
 /** Installs what a fresh Sprite lacks (Postgres, Redis, a headless browser, ...). Takes about four minutes. */
 const PROVISION = readFileSync(new URL("../sprite/provision.sh", import.meta.url), "utf8");
+/** The golden checkpoint's comment names the provision.sh it was made with, so HR can tell which desks are outdated. */
+const GOLDEN = `golden ${createHash("sha256").update(PROVISION).digest("hex").slice(0, 12)}`;
 
 const CARD_GUIDE = `# Slack cards (OpenUI)
 
@@ -60,7 +63,10 @@ const openuiFiles = (): Record<string, string> => {
 
 /** Commands from sprite/ installed on each reset like the OpenUI files, so a deploy updates them on every desk. */
 const COMMANDS = Object.fromEntries(
-	["firecrawl", "mail"].map((name) => [name, readFileSync(new URL(`../sprite/${name}`, import.meta.url), "utf8")]),
+	["firecrawl", "mail", "git-remote-gh"].map((name) => [
+		name,
+		readFileSync(new URL(`../sprite/${name}`, import.meta.url), "utf8"),
+	]),
 );
 
 /** Firecrawl's official agent skills, by path under the desk's shared skills directory, beside the gateway skill. */
@@ -77,6 +83,8 @@ const FIRECRAWL_SKILLS = (() => {
 	return files;
 })();
 const SKILLS_DIR = "/home/sprite/.sprite-shared/skills";
+/** Opens agent-browser (left running for the intern) and starts and stops Playwright's Chromium. No single quotes. */
+const WARM_BROWSERS = `agent-browser open about:blank; cd /home/sprite && node -e "require(\\"playwright\\").chromium.launch().then((b) => b.close())"`;
 
 const isSpriteLimit = (e: unknown) => /limited to \d+ sprites|sprite limit/i.test(String(e));
 
@@ -167,6 +175,10 @@ export class Office extends Context.Service<
 		 * few minutes.
 		 */
 		setUpDesk(sprite: string): Effect.Effect<string, OfficeError | NoDesk>;
+		/** Whether a desk's golden checkpoint was made with this deploy's provision.sh. */
+		goldenIsCurrent(sprite: string, golden: string): Effect.Effect<boolean, OfficeError>;
+		/** Runs this deploy's provision.sh on a desk's golden checkpoint and checkpoints that. Returns the new golden ID. */
+		refreshDesk(sprite: string, golden: string): Effect.Effect<string, OfficeError>;
 		/** Rolls a desk back to its golden checkpoint, wiping the last occupant's files, and waits until it's usable. */
 		resetDesk(sprite: string, golden: string): Effect.Effect<void, OfficeError>;
 		/** Deletes a Sprite for good. */
@@ -305,38 +317,62 @@ export class Office extends Context.Service<
 				throw new Error(`${sprite}: ${file} ${args.join(" ")} never succeeded`);
 			};
 
+			/** Runs provision.sh on a Sprite and checkpoints the result as its golden checkpoint, whose ID it returns. */
+			const provision = async (name: string) => {
+				const sprite = client.sprite(name);
+				await sprite.execFileHTTP(
+					"bash",
+					[
+						"-c",
+						"rm -f /home/sprite/.intern-ready && cat > /tmp/provision.sh && chmod +x /tmp/provision.sh && (setsid nohup /tmp/provision.sh > /tmp/provision.log 2>&1 &)",
+					],
+					{ input: PROVISION },
+				);
+				await until(name, 900, "test", ["-f", "/home/sprite/.intern-ready"]);
+				// Demos are for the Slack thread, so anyone with the link may open them.
+				await sprite.updateURLSettings({ auth: "public" });
+				// Postgres shut down cleanly answers about 4 s after each restore; checkpointed running, it recovers first (8 to 16 s).
+				await sprite.execFile("sprite-env", ["services", "stop", "postgres"]);
+				await (await sprite.createCheckpoint(GOLDEN)).processAll(() => {});
+				await sprite.execFile("sprite-env", ["services", "start", "postgres"]);
+				const golden = (await sprite.listCheckpoints()).find((c) => c.comment === GOLDEN);
+				if (!golden) throw new Error(`${name}: golden checkpoint missing`);
+				return golden.id;
+			};
+
 			return Office.of({
 				setUpDesk: (name) =>
 					Effect.tryPromise({
 						try: async () => {
 							await client.deleteSprite(name).catch(() => {});
 							await client.createSprite(name);
-							const sprite = client.sprite(name);
-							await sprite.execFileHTTP(
-								"bash",
-								[
-									"-c",
-									"cat > /tmp/provision.sh && chmod +x /tmp/provision.sh && (setsid nohup /tmp/provision.sh > /tmp/provision.log 2>&1 &)",
-								],
-								{ input: PROVISION },
-							);
-							await until(name, 900, "test", ["-f", "/home/sprite/.intern-ready"]);
-							// Demos are for the Slack thread, so anyone with the link may open them.
-							await sprite.updateURLSettings({ auth: "public" });
-							await (await sprite.createCheckpoint("golden")).processAll(() => {});
-							const golden = (await sprite.listCheckpoints()).find((c) => c.comment === "golden");
-							if (!golden) throw new Error(`${name}: golden checkpoint missing`);
-							return golden.id;
+							return provision(name);
 						},
 						catch: (e) =>
 							isSpriteLimit(e)
 								? new NoDesk({ message: String(e) })
 								: new OfficeError({ op: "setUpDesk", message: String(e) }),
 					}),
+				goldenIsCurrent: (name, golden) =>
+					op("goldenIsCurrent", async () =>
+						(await client.sprite(name).listCheckpoints()).some((c) => c.id === golden && c.comment === GOLDEN),
+					),
+				refreshDesk: (name, golden) =>
+					op("refreshDesk", async () => {
+						sprites.release(name);
+						await (await client.sprite(name).restoreCheckpoint(golden)).processAll(() => {});
+						return provision(name);
+					}),
 				resetDesk: (name, golden) =>
 					op("resetDesk", async () => {
 						sprites.release(name);
 						await (await client.sprite(name).restoreCheckpoint(golden)).processAll(() => {});
+						// After a restore, a browser's first start reads it from cold storage and takes about 25 seconds. Start
+						// both in the background now, without waiting, so the intern's first screenshot doesn't pay for it.
+						void client
+							.sprite(name)
+							.execFile("bash", ["-c", `(setsid nohup sh -c '${WARM_BROWSERS}' >/dev/null 2>&1 &)`])
+							.catch(() => {});
 						// Nothing here waits for each other, and each is a round trip to the Sprite.
 						await Promise.all([
 							// Desks set up before demos went public are still private.
@@ -375,8 +411,8 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) {
 							),
 						]);
 					}).pipe(
-						// Postgres answers about 11 s after a restore, since it recovers from the running state the golden checkpoint
-						// caught. The intern starts meanwhile instead of waiting for a database most tasks never touch.
+						// Postgres answers a few seconds after a restore. The intern starts meanwhile instead of waiting for a database
+						// most tasks never touch.
 						Effect.tap(() =>
 							op("postgres", () => until(name, 90, "pg_isready", ["-q"])).pipe(
 								Effect.tapError((e) => Effect.logWarning(`Postgres on ${name} did not come back: ${e.message}`)),

@@ -32,6 +32,10 @@ fi
 sudo tee /usr/local/bin/intern-postgres >/dev/null <<PG
 #!/bin/sh
 sudo mkdir -p /var/run/postgresql && sudo chown sprite /var/run/postgresql
+# After a restore, postmaster.pid can name a PID that another process (Redis, say) now has, and Postgres then refuses
+# to start. Remove it unless that PID really is a postgres.
+pid=\$(head -n 1 $PGDATA/postmaster.pid 2>/dev/null)
+[ -n "\$pid" ] && [ "\$(ps -o comm= -p "\$pid" 2>/dev/null)" = postgres ] || rm -f $PGDATA/postmaster.pid
 exec $PGBIN/postgres -D $PGDATA -k /var/run/postgresql
 PG
 sudo chmod +x /usr/local/bin/intern-postgres
@@ -42,8 +46,20 @@ createdb -h 127.0.0.1 sprite 2>/dev/null || true
 echo 'export PGUSER=sprite DATABASE_URL=postgres://sprite@127.0.0.1/sprite REDIS_URL=redis://127.0.0.1:6379' |
 	sudo tee /etc/profile.d/intern.sh >/dev/null
 
+log "python packages"
+python3 -m pip install -q numpy pillow >/dev/null 2>&1
+
+log "git push through the gateway"
+# The gateway speaks GitHub's REST API, not git, so pushes to GitHub go to git-remote-gh, which HR installs on each
+# reset. Fetches still go to GitHub directly.
+sudo git config --system --replace-all url."gh::https://github.com/".pushInsteadOf https://github.com/
+sudo git config --system --add url."gh::https://github.com/".pushInsteadOf git@github.com:
+
 log "headless chromium and agent-browser"
-npx -y playwright@latest install --with-deps chromium >/dev/null 2>&1
+# Playwright goes in /home/sprite/node_modules, so a script anywhere under /home/sprite can import it, and installs the
+# Chromium that matches its version.
+npm install --prefix /home/sprite --no-save --no-package-lock playwright >/dev/null 2>&1
+/home/sprite/node_modules/.bin/playwright install --with-deps chromium >/dev/null 2>&1
 npm install -g agent-browser >/dev/null 2>&1
 sudo ln -sf "$(npm prefix -g)/bin/agent-browser" /usr/local/bin/agent-browser
 agent-browser install --with-deps >/dev/null 2>&1

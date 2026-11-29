@@ -1,0 +1,216 @@
+#!/usr/bin/env node
+// git-remote-gh: makes a plain `git push` to github.com work on an intern desk. A desk has no GitHub credentials, only
+// the GitHub connector on the Sprites API gateway, which speaks the REST API and not git. /etc/gitconfig sends pushes to
+// https://github.com/ (and git@github.com:) here, and fetches still go to GitHub directly. Each new commit is rebuilt
+// with the Git Data API (blobs, a tree, a commit) so it gets the same SHA as the local one, then the branch is set.
+//
+// A push to a repo the connector can't write to (anything but sprite-interns/intern-desk*) goes to the shared fork,
+// sprite-interns/intern-desk-<repo>, which is created when it is missing. Its main branch is refused: interns share it.
+
+import { execFileSync } from "node:child_process";
+import { createInterface } from "node:readline";
+
+const url = process.argv[3] ?? "";
+const die = (message) => {
+	console.error(`git-remote-gh: ${message}`);
+	process.exit(1);
+};
+const say = (message) => console.error(`git-remote-gh: ${message}`);
+const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 1 << 30 });
+const gitBytes = (...args) => execFileSync("git", args, { maxBuffer: 1 << 30 });
+
+const named = url.match(/github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?\/?$/);
+if (!named) die(`only github.com repos are supported, not ${url}`);
+const [, owner, repo] = named;
+
+const connections = await fetch("https://api.sprites.dev/v1/gateway/list")
+	.then((r) => r.json())
+	.then((list) => list.connections ?? [])
+	.catch(() => die("cannot reach the Sprites API gateway"));
+const connector = connections.find((c) => c.provider === "github");
+if (!connector) die("no GitHub connection on this computer's gateway. Report it with report_issue.");
+const base = connector.gateway_base_url;
+const login = connector.username ?? connector.provider_info?.user_name;
+
+const api = async (method, path, body, { allow404 = false } = {}) => {
+	const res = await fetch(`${base}${path}`, {
+		method,
+		headers: { accept: "application/vnd.github+json", ...(body ? { "content-type": "application/json" } : {}) },
+		body: body ? JSON.stringify(body) : undefined,
+	});
+	if (allow404 && res.status === 404) return undefined;
+	if (!res.ok) throw new Error(`GitHub ${method} ${path}: ${res.status} ${(await res.text()).slice(0, 300)}`);
+	return res.status === 204 ? undefined : res.json();
+};
+
+/** The repo pushes go to, plus the upstream a pull request would target. */
+const resolveTarget = async () => {
+	const writable = (name) => owner.toLowerCase() === login?.toLowerCase() && name.startsWith("intern-desk");
+	if (writable(repo)) {
+		const info = await api("GET", `/repos/${owner}/${repo}`);
+		return { full: info.full_name, defaultBranch: info.default_branch, upstream: info.parent };
+	}
+	const upstream = await api("GET", `/repos/${owner}/${repo}`);
+	const wanted = `intern-desk-${upstream.name}`;
+	const same = (info) => info?.parent?.full_name?.toLowerCase() === upstream.full_name.toLowerCase();
+	let fork = await api("GET", `/repos/${login}/${wanted}`, undefined, { allow404: true });
+	if (!same(fork)) {
+		say(`creating the shared fork ${login}/${wanted}...`);
+		fork = await api("POST", `/repos/${upstream.full_name}/forks`, { name: wanted, default_branch_only: true });
+		if (!fork.name.startsWith("intern-desk"))
+			die(`GitHub made the fork as ${fork.full_name}, which the connector cannot push to.`);
+		for (let i = 0; i < 30; i++) {
+			if (await api("GET", `/repos/${fork.full_name}/commits?per_page=1`, undefined, { allow404: true }).catch(() => 0))
+				break;
+			await new Promise((r) => setTimeout(r, 1000));
+		}
+	}
+	say(`${upstream.full_name} is read-only here, so this pushes to the shared fork ${fork.full_name}.`);
+	return { full: fork.full_name, defaultBranch: fork.default_branch, upstream };
+};
+
+const target = await resolveTarget().catch((e) => die(e.message));
+const R = `/repos/${target.full}`;
+const remoteRefs = new Map();
+
+const list = async () => {
+	for (let page = 1; ; page++) {
+		const refs = (await api("GET", `${R}/git/matching-refs/heads/?per_page=100&page=${page}`)) ?? [];
+		for (const r of refs) remoteRefs.set(r.ref, r.object.sha);
+		if (refs.length < 100) break;
+	}
+	return [...remoteRefs].map(([ref, sha]) => `${sha} ${ref}\n`).join("");
+};
+
+const exists = new Map();
+const onRemote = async (sha) => {
+	if (!exists.has(sha)) exists.set(sha, !!(await api("GET", `${R}/git/commits/${sha}`, undefined, { allow404: true })));
+	return exists.get(sha);
+};
+
+const typeOf = (mode) => (mode === "160000" ? "commit" : mode === "040000" ? "tree" : "blob");
+
+/** "Name <email> 1700000000 -0700" as the API's {name, email, date}, keeping the time zone so the SHA matches. */
+const person = (line) => {
+	const [, name, email, seconds, zone] = line.match(/^(.*) <(.*)> (\d+) ([+-]\d{4})$/);
+	const minutes = (zone[0] === "-" ? -1 : 1) * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(3)));
+	const local = new Date((Number(seconds) + minutes * 60) * 1000).toISOString().slice(0, 19);
+	return { name, email, date: `${local}${zone.slice(0, 3)}:${zone.slice(3)}` };
+};
+
+const upload = async (sha) => {
+	const raw = git("cat-file", "commit", sha);
+	const split = raw.indexOf("\n\n");
+	const headers = raw.slice(0, split).split("\n");
+	const field = (key) => headers.filter((h) => h.startsWith(`${key} `)).map((h) => h.slice(key.length + 1));
+	const tree = field("tree")[0];
+	const parents = field("parent");
+	for (const p of parents)
+		if (!(await onRemote(p))) throw new Error(`commit ${p.slice(0, 7)} is not on GitHub. Base your branch on the repo's own history.`);
+	const changes = parents.length
+		? git("diff-tree", "-r", "-z", "--no-renames", "--raw", parents[0], sha)
+				.split("\0")
+				.reduce((acc, part, i, all) => {
+					if (part.startsWith(":")) {
+						const [oldMode, mode, , blob, status] = part.slice(1).split(" ");
+						acc.push({ path: all[i + 1], oldMode, mode, blob, deleted: status === "D" });
+					}
+					return acc;
+				}, [])
+		: git("ls-tree", "-r", "-z", sha)
+				.split("\0")
+				.filter(Boolean)
+				.map((line) => {
+					const [meta, path] = line.split("\t");
+					const [mode, , blob] = meta.split(" ");
+					return { path, mode, blob, deleted: false };
+				});
+	const blobs = [...new Set(changes.filter((c) => !c.deleted && typeOf(c.mode) === "blob").map((c) => c.blob))];
+	for (let i = 0; i < blobs.length; i += 8)
+		await Promise.all(
+			blobs.slice(i, i + 8).map(async (blob) => {
+				const made = await api("POST", `${R}/git/blobs`, {
+					content: gitBytes("cat-file", "blob", blob).toString("base64"),
+					encoding: "base64",
+				});
+				if (made.sha !== blob) throw new Error(`blob ${blob} came back as ${made.sha}`);
+			}),
+		);
+	const parentTree = parents.length ? git("rev-parse", `${parents[0]}^{tree}`).trim() : undefined;
+	const made =
+		changes.length === 0 && parentTree === tree
+			? { sha: tree }
+			: await api("POST", `${R}/git/trees`, {
+					...(parentTree ? { base_tree: parentTree } : {}),
+					tree: changes.map((c) =>
+						c.deleted
+							? { path: c.path, mode: c.oldMode, type: typeOf(c.oldMode), sha: null }
+							: { path: c.path, mode: c.mode, type: typeOf(c.mode), sha: c.blob },
+					),
+				});
+	if (made.sha !== tree) throw new Error(`tree for ${sha.slice(0, 7)} came back as ${made.sha}, not ${tree}`);
+	const signature = raw.match(/\ngpgsig ((?:.*\n)(?: .*\n)*)/)?.[1].replace(/\n /g, "\n").trimEnd();
+	const commit = await api("POST", `${R}/git/commits`, {
+		message: raw.slice(split + 2),
+		tree,
+		parents,
+		author: person(field("author")[0]),
+		committer: person(field("committer")[0]),
+		...(signature ? { signature } : {}),
+	});
+	if (commit.sha !== sha) throw new Error(`commit ${sha.slice(0, 7)} came back as ${commit.sha.slice(0, 7)}`);
+	exists.set(sha, true);
+};
+
+const pushOne = async (line) => {
+	const spec = line.slice("push ".length);
+	const force = spec.startsWith("+");
+	const [src, dst] = spec.replace(/^\+/, "").split(":");
+	if (!dst.startsWith("refs/heads/")) return `error ${dst} only branches can be pushed from this computer`;
+	if (dst === `refs/heads/${target.defaultBranch}` && target.upstream)
+		return `error ${dst} every intern shares ${target.full}, so never push to its ${target.defaultBranch}. Push a branch named for you and your change.`;
+	if (!src) {
+		await api("DELETE", `${R}/git/${dst}`);
+		return `ok ${dst}`;
+	}
+	const sha = git("rev-parse", "--verify", `${src}^{commit}`).trim();
+	const known = [...remoteRefs.values()].filter((s) => {
+		try {
+			execFileSync("git", ["cat-file", "-e", `${s}^{commit}`], { stdio: "ignore" });
+			return true;
+		} catch {
+			return false;
+		}
+	});
+	const missing = git("rev-list", "--topo-order", "--reverse", sha, "--not", "--remotes", ...known)
+		.split("\n")
+		.filter(Boolean);
+	if (missing.length > 50) return `error ${dst} ${missing.length} new commits is too many to send through the API`;
+	for (const commit of missing) await upload(commit);
+	if (remoteRefs.has(dst)) await api("PATCH", `${R}/git/${dst}`, { sha, force });
+	else await api("POST", `${R}/git/refs`, { ref: dst, sha });
+	const branch = dst.slice("refs/heads/".length);
+	say(`pushed ${missing.length} commit(s) to https://github.com/${target.full}/tree/${branch}`);
+	if (target.upstream)
+		say(
+			`open the pull request with: curl -s -X POST ${base}/repos/${target.upstream.full_name}/pulls -H 'Content-Type: application/json' -d '{"head":"${login}:${branch}","base":"${target.upstream.default_branch}","title":"...","body":"..."}'`,
+		);
+	return `ok ${dst}`;
+};
+
+const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+for (;;) {
+	const { value: line, done } = await lines.next();
+	if (done || line === "") break;
+	if (line === "capabilities") process.stdout.write("push\n\n");
+	else if (line.startsWith("list")) process.stdout.write(`${await list().catch((e) => die(e.message))}\n`);
+	else if (line.startsWith("push ")) {
+		const batch = [line];
+		for (let next = await lines.next(); !next.done && next.value !== ""; next = await lines.next()) batch.push(next.value);
+		for (const one of batch)
+			process.stdout.write(
+				`${await pushOne(one).catch((e) => `error ${one.split(":").pop()} ${e.message.replace(/\n/g, " ")}`)}\n`,
+			);
+		process.stdout.write("\n");
+	} else die(`unsupported command: ${line}`);
+}
