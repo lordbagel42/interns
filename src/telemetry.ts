@@ -145,4 +145,6 @@ export const annotate = (attributes: Attributes): void => {
  * drain also leave. Do not add a SIGTERM handler here: NodeRuntime.runMain already handles SIGTERM and SIGINT, and a
  * process.exit() here would cut off the drain.
  */
-export const shutdownTelemetry = (): Promise<void> => sdk?.shutdown() ?? Promise.resolve();
+export const shutdownTelemetry = (): Promise<void> =>
+	// A slow or unreachable Axiom rejects with "Timeout"; losing the last batch must not fail the shutdown.
+	sdk?.shutdown().catch((e: unknown) => console.warn("telemetry shutdown failed:", e)) ?? Promise.resolve();
