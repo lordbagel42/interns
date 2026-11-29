@@ -474,11 +474,13 @@ export class Hr extends Context.Service<
 					return;
 				}
 
-				// An admin's message in a thread the back office answered goes on to it.
+				// An admin's message in a thread the back office answered goes on to it, unless an intern is on the clock there:
+				// then the reply triage below decides, and only a message for HR itself goes to the back office.
 				if (
 					event.thread_ts &&
 					backOffice.isAdmin(user) &&
 					(yield* backOffice.handles(event.channel, event.thread_ts)) &&
+					!(yield* interns.inThread(event.channel, event.thread_ts)).some((i) => i.status === "working") &&
 					(yield* slack.confirm(event))
 				)
 					return yield* backOffice.handle(event);
