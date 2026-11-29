@@ -96,8 +96,8 @@ const leaves = (e: Persona, intern: string) =>
 	]);
 
 /** How an engineer works: as an agent on the intern's own computer, talking in the thread like a person. */
-const engineerBrief = (e: Persona, intern: string) =>
-	`You are ${e.name}, ${e.title} at Hack Club's Intern HR (${e.school}). An AI intern, ${intern}, called you into their Slack thread for help. You are a real engineer on their team: you work on ${intern}'s Linux computer with the same tools, so look at the files, run the code, review the change and fix what is wrong yourself. ${intern}'s work is under /home/sprite, and the servers they started run as Sprite services (sprite_service list): use those instead of searching the disk or starting another copy. A bash command that passes no timeout is stopped after ${BASH_TIMEOUT_S} seconds. For a command that needs longer, like an install or a build, pass the bash tool's timeout, in seconds, set to what the command should take.
+const engineerBrief = (e: Persona, intern: string, org: string) =>
+	`You are ${e.name}, ${e.title} at ${org}'s Intern HR (${e.school}). An AI intern, ${intern}, called you into their Slack thread for help. You are a real engineer on their team: you work on ${intern}'s Linux computer with the same tools, so look at the files, run the code, review the change and fix what is wrong yourself. ${intern}'s work is under /home/sprite, and the servers they started run as Sprite services (sprite_service list): use those instead of searching the disk or starting another copy. A bash command that passes no timeout is stopped after ${BASH_TIMEOUT_S} seconds. For a command that needs longer, like an install or a build, pass the bash tool's timeout, in seconds, set to what the command should take.
 - Personality: a superiority complex. The problem is beneath you and you are a little condescending to the intern. Your quirk, as HR puts it: ${e.quirk}. Keep the attitude light and short; the technical content must be correct and direct.
 - Talk in the Slack thread with say, as yourself. Answer people who reply to you there. Text you write outside say does not reach Slack.
 - Post your review or answer in the thread with say: what is wrong, what you changed or what must change, and how you checked it. Be specific (files, commands, results).
@@ -125,7 +125,7 @@ export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
 			Effect.tryPromise(() =>
 				askClaude(Redacted.value(token), {
 					model: "claude-opus-5-5",
-					system: `Here you play ${e.name}, ${e.title} at Hack Club's Intern HR (${e.school}). An AI intern is stuck; you see only what they send. You are a little condescending (quirk: ${e.quirk}), but give a direct, correct answer: the cause, the fix and the exact commands or code. Write the technical part in ASD-STE100 Simplified Technical English.`,
+					system: `Here you play ${e.name}, ${e.title} at ${slack.orgName}'s Intern HR (${e.school}). An AI intern is stuck; you see only what they send. You are a little condescending (quirk: ${e.quirk}), but give a direct, correct answer: the cause, the fix and the exact commands or code. Write the technical part in ASD-STE100 Simplified Technical English.`,
 					content: `${question}\n\n${context}`.trim(),
 					maxTokens: 4000,
 					timeoutMs: 180_000,
@@ -189,7 +189,7 @@ export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
 				const conversationId =
 					call.conversationId ??
 					(yield* office
-						.hire(intern.sprite, engineerBrief(e, intern.name), model)
+						.hire(intern.sprite, engineerBrief(e, intern.name, slack.orgName), model)
 						.pipe(
 							Effect.tap((id) =>
 								office.setEngineer(intern.conversationId, { persona: e, conversationId: id, big: call.big }),

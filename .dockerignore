@@ -1,5 +1,6 @@
 node_modules
 .amp
+.env
 .git
 slack/.slack
 *.sqlite*
@@ -8,3 +9,4 @@ web/dist
 sprite/openui/dist
 mail
 sites
+demo

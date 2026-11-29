@@ -1,14 +1,12 @@
 import { EMOJI } from "./persona.ts";
 
 /**
- * Funny emojis for interns. The semoji service (https://emojis.raygen.dev) searches the custom emoji of the Hack Club
- * Slack by name or by meaning. HR asks for one emoji, so every intern can sign a message with a real Hack Club emoji.
- * The service needs no token. If it does not answer, HR uses the built-in list.
+ * Funny emojis for interns. A semoji service (SEMOJI_URL) searches the custom emoji of one Slack workspace by name or
+ * by meaning. HR asks for one emoji, so every intern can sign a message with one of the workspace's own emoji. The
+ * service needs no token. Without one, or if it does not answer, HR uses the built-in list.
  */
 
-const ENDPOINT = "https://emojis.raygen.dev/v1/emoji";
-
-/** Queries that usually find a silly Hack Club emoji. One query is picked for each new intern. */
+/** Queries that usually find a silly custom emoji. One query is picked for each new intern. */
 export const FUNNY_QUERIES = [
 	"this is fine",
 	"party parrot",
@@ -35,10 +33,12 @@ const tidyName = (raw: string): string | undefined => {
  * use its own fallback. `mode` "keyword" skips the AI search and answers faster.
  */
 export const findEmoji = async (
+	/** The semoji service, without a trailing slash. */
+	base: string,
 	query: string,
 	opts: { readonly mode?: "hybrid" | "keyword" | "semantic"; readonly timeoutMs?: number } = {},
 ): Promise<string | undefined> => {
-	const url = new URL(ENDPOINT);
+	const url = new URL(`${base}/v1/emoji`);
 	url.searchParams.set("q", query);
 	url.searchParams.set("mode", opts.mode ?? "hybrid");
 	try {
@@ -56,6 +56,7 @@ export const findEmoji = async (
 
 /** Ranked emoji names for a query, best first. An empty array means no match or no service. */
 export const searchEmoji = async (
+	base: string,
 	query: string,
 	opts: {
 		readonly mode?: "hybrid" | "keyword" | "semantic";
@@ -63,7 +64,7 @@ export const searchEmoji = async (
 		readonly timeoutMs?: number;
 	} = {},
 ): Promise<readonly string[]> => {
-	const url = new URL("https://emojis.raygen.dev/v1/search");
+	const url = new URL(`${base}/v1/search`);
 	url.searchParams.set("q", query);
 	url.searchParams.set("mode", opts.mode ?? "hybrid");
 	url.searchParams.set("limit", String(Math.min(Math.max(opts.limit ?? 5, 1), 50)));
@@ -84,13 +85,13 @@ export const searchEmoji = async (
 };
 
 /**
- * One funny Hack Club emoji for a new intern. Tries a few queries in order, so a slow or empty answer from one query
- * does not stop the hire. Falls back to the built-in list.
+ * One funny emoji for a new intern, from the semoji service at `base` when there is one. Tries a few queries in order,
+ * so a slow or empty answer from one query does not stop the hire. Falls back to the built-in list.
  */
-export const funnyEmoji = async (timeoutMs = 3000): Promise<string> => {
-	const picked = [...FUNNY_QUERIES].sort(() => Math.random() - 0.5).slice(0, 3);
+export const funnyEmoji = async (base: string | undefined, timeoutMs = 3000): Promise<string> => {
+	const picked = base === undefined ? [] : [...FUNNY_QUERIES].sort(() => Math.random() - 0.5).slice(0, 3);
 	for (const query of picked) {
-		const name = await findEmoji(query, { mode: "hybrid", timeoutMs });
+		const name = await findEmoji(base as string, query, { mode: "hybrid", timeoutMs });
 		if (name !== undefined) return name;
 	}
 	return EMOJI[Math.floor(Math.random() * EMOJI.length)] as string;

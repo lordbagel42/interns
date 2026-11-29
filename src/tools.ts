@@ -32,8 +32,10 @@ export const internTools = (office: {
 	readonly stopWatches: (conversationId: number) => number;
 	/** Everything a conversation has been told, thought, said and run, oldest first. */
 	readonly stepsOf: (conversationId: number) => Promise<ReadonlyArray<Step>>;
+	/** The semoji service behind the emoji tool; interns get no emoji tool without one. */
+	readonly semojiUrl: string | undefined;
 }) => {
-	const { desks, watches, stopWatches, stepsOf } = office;
+	const { desks, watches, stopWatches, stepsOf, semojiUrl } = office;
 
 	/** Slack splits a message's text past about 4,000 characters into several messages. */
 	const SAY_LIMIT = 4000;
@@ -105,7 +107,7 @@ export const internTools = (office: {
 	const emoji = defineTool({
 		name: "emoji",
 		description:
-			"Find a Hack Club Slack emoji with semoji. Every emoji you post must come from this tool. It searches by name, feeling or meaning and returns up to five names as :name:, best first.",
+			"Find one of this Slack workspace's emoji with semoji. Every emoji you post must come from this tool. It searches by name, feeling or meaning and returns up to five names as :name:, best first.",
 		parameters: obj({
 			query: str({
 				description: "What the emoji shows or means, in plain words, like: this is fine, tiny cat, salute.",
@@ -118,7 +120,7 @@ export const internTools = (office: {
 			),
 		}),
 		execute: async (args) => {
-			const names = await searchEmoji(args.query, { mode: args.mode ?? "hybrid", limit: 5 });
+			const names = await searchEmoji(semojiUrl ?? "", args.query, { mode: args.mode ?? "hybrid", limit: 5 });
 			if (names.length === 0)
 				return {
 					output: [
@@ -612,7 +614,7 @@ If Slack says missing_scope, the bot lacks that permission: tell the thread whic
 		say,
 		message,
 		unsend,
-		emoji,
+		...(semojiUrl === undefined ? [] : [emoji]),
 		shareFile,
 		handIn,
 		reportIssue,

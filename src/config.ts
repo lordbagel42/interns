@@ -2,19 +2,33 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 import { Config, ConfigProvider, Context, Effect, Layer, Option, type Redacted } from "effect";
 
-/**
- * Who may hire or rehire an intern when HIRE_USERS is not set: raygen, niko and Parker Rupe.
- * raygen's ID is the raygen ID that MAINTAINER in hr.ts also uses.
- * niko gave the other two IDs in the Slack thread. They are in the order niko wrote them.
- */
-const HIRE_USERS_DEFAULT = "U08R4KDL6UF,U08SF8MVC82,U08SPJPNKDZ";
+/** Where people reach the front desk when PUBLIC_URL says nothing: the Fly app's own address, or this machine. */
+const PUBLIC_URL_DEFAULT = process.env.FLY_APP_NAME
+	? `https://${process.env.FLY_APP_NAME}.fly.dev`
+	: `http://localhost:${process.env.PORT ?? 8080}`;
+
+/** Slack user IDs from a comma-separated setting. */
+const userIds = (name: string) =>
+	Config.String(name).pipe(
+		Config.withDefault(""),
+		Config.map((ids) =>
+			ids
+				.split(",")
+				.map((id) => id.trim())
+				.filter((id) => id !== ""),
+		),
+	);
 
 const DATA_DIR = Config.String("DATA_DIR").pipe(Config.withDefault(`${process.env.HOME}/.local/share/intern`));
 
 /** Settings that HR's back office changed, in .env format on the volume. They override the environment at boot. */
 export const settingsFile = (dataDir: string) => `${dataDir}/settings.env`;
 
-/** Everything the front desk reads from its environment. */
+/**
+ * Everything the front desk reads from its environment. Other people run this code unchanged on their own Slack, Fly and
+ * Sprites accounts (SELFHOST.md), so a setting must not default to one person, workspace or domain. The mail and sites
+ * add-ons still do (MAIL_URL, and the domains in mailroom.ts and sites/); both stay off until their secret is set.
+ */
 export class AppConfig extends Context.Service<
 	AppConfig,
 	{
@@ -26,9 +40,21 @@ export class AppConfig extends Context.Service<
 		readonly slackToken: Redacted.Redacted;
 		/** A user token with search:read.public, so interns can search Slack without a fresh mention of the bot. */
 		readonly slackUserToken: Option.Option<Redacted.Redacted>;
+		/** The Slack app's ID (A…). Events and clicks that name another app are refused. */
 		readonly slackAppId: string;
-		/** The Slack workspace's web address, for links to threads on the Wall. */
-		readonly slackUrl: string;
+		/** The Slack workspace's web address, for links to threads; Slack's own answer is used without it. */
+		readonly slackUrl: Option.Option<string>;
+		/** Where the interns work, as in "an intern at Hack Club"; the Slack workspace's name is used without it. */
+		readonly orgName: Option.Option<string>;
+		/**
+		 * The Slack user ID of whoever runs this front desk. They may always hire, fire anyone's intern, file a BUGREPORT
+		 * and give the back office orders. "" means nobody has those rights by default.
+		 */
+		readonly maintainer: string;
+		/** A semoji service that searches this Slack's custom emoji; interns use plain emoji without it. */
+		readonly semojiUrl: Option.Option<string>;
+		/** The script of an Amp feedback widget, loaded on every page of the web app; none without it. */
+		readonly ampWidgetUrl: Option.Option<string>;
 		/** OpenAI-compatible base of Fireworks, ending in /inference/v1. */
 		readonly llmBase: string;
 		readonly llmKey: Redacted.Redacted;
@@ -43,9 +69,9 @@ export class AppConfig extends Context.Service<
 		readonly githubApiBase: string;
 		/** Read-only GitHub token for those subscriptions; watching is off without one. */
 		readonly githubToken: Option.Option<Redacted.Redacted>;
-		/** Extra Slack user IDs, besides raygen, allowed to file a BUGREPORT in an intern's thread. */
+		/** Extra Slack user IDs, besides the maintainer, allowed to file a BUGREPORT in an intern's thread. */
 		readonly bugreportUsers: ReadonlyArray<string>;
-		/** Extra Slack user IDs, besides raygen, allowed to hire or rehire an intern. Empty means anyone can hire. */
+		/** Slack user IDs, besides the maintainer, allowed to hire or rehire an intern. Empty means anyone can hire. */
 		readonly hireUsers: ReadonlyArray<string>;
 		/** A Claude Code OAuth token from `claude setup-token`, for the senior engineer; off without it. */
 		readonly claudeToken: Option.Option<Redacted.Redacted>;
@@ -55,7 +81,7 @@ export class AppConfig extends Context.Service<
 		readonly mailUrl: string;
 		/** Shared with the intern-sites Worker (sites/): it signs each intern's site key; publishing is off without it. */
 		readonly sitesSecret: Option.Option<Redacted.Redacted>;
-		/** Slack user IDs, besides raygen, that Intern HR's back office takes orders from: logs, settings, any HR message. */
+		/** Slack user IDs, besides the maintainer, that Intern HR's back office takes orders from: logs, settings, any HR message. */
 		readonly hrAdmins: ReadonlyArray<string>;
 		/** Bearer token for the /mcp endpoint, where Amp takes desks out of order; the endpoint is off without it. */
 		readonly mcpToken: Option.Option<Redacted.Redacted>;
@@ -74,13 +100,17 @@ export const AppConfigLive = Layer.effect(
 		mkdirSync(dataDir, { recursive: true });
 		return {
 			port: yield* Config.Port("PORT").pipe(Config.withDefault(8080)),
-			publicUrl: yield* Config.String("PUBLIC_URL").pipe(Config.withDefault("https://interns.raygen.dev")),
+			publicUrl: yield* Config.String("PUBLIC_URL").pipe(Config.withDefault(PUBLIC_URL_DEFAULT)),
 			dataDir,
 			spritesToken: yield* Config.Redacted("SPRITES_TOKEN"),
 			slackToken: yield* Config.Redacted("SLACK_BOT_TOKEN"),
 			slackUserToken: yield* Config.option(Config.Redacted("SLACK_USER_TOKEN")),
-			slackAppId: yield* Config.String("SLACK_APP_ID").pipe(Config.withDefault("A0CMKDGNZ43")),
-			slackUrl: yield* Config.String("SLACK_URL").pipe(Config.withDefault("https://hackclub.slack.com")),
+			slackAppId: yield* Config.String("SLACK_APP_ID"),
+			slackUrl: yield* Config.option(Config.String("SLACK_URL")),
+			orgName: yield* Config.option(Config.String("ORG_NAME")),
+			maintainer: yield* Config.String("MAINTAINER").pipe(Config.withDefault("")),
+			semojiUrl: yield* Config.option(Config.String("SEMOJI_URL")),
+			ampWidgetUrl: yield* Config.option(Config.String("AMP_WIDGET_URL")),
 			llmBase: yield* Config.String("LLM_BASE").pipe(Config.withDefault("https://api.fireworks.ai/inference/v1")),
 			llmKey: yield* Config.Redacted("NEXUS_API_KEY"),
 			llmModel: yield* Config.String("LLM_MODEL").pipe(Config.withDefault("auto")),
@@ -90,25 +120,8 @@ export const AppConfigLive = Layer.effect(
 			exitReportUrl: yield* Config.option(Config.Redacted("INTERN_EXIT_REPORT_URL")),
 			githubApiBase: yield* Config.String("GITHUB_API_BASE").pipe(Config.withDefault("https://api.github.com")),
 			githubToken: yield* Config.option(Config.Redacted("GITHUB_TOKEN")),
-			hireUsers: yield* Config.String("HIRE_USERS").pipe(
-				// raygen, niko and Parker Rupe, when HIRE_USERS says nothing else. See HIRE_USERS_DEFAULT.
-				Config.withDefault(HIRE_USERS_DEFAULT),
-				Config.map((ids) =>
-					ids
-						.split(",")
-						.map((id) => id.trim())
-						.filter((id) => id !== ""),
-				),
-			),
-			bugreportUsers: yield* Config.String("BUGREPORT_USERS").pipe(
-				Config.withDefault(""),
-				Config.map((ids) =>
-					ids
-						.split(",")
-						.map((id) => id.trim())
-						.filter((id) => id !== ""),
-				),
-			),
+			hireUsers: yield* userIds("HIRE_USERS"),
+			bugreportUsers: yield* userIds("BUGREPORT_USERS"),
 			claudeToken: yield* Config.option(Config.Redacted("CLAUDE_CODE_OAUTH_TOKEN")),
 			mailSecret: yield* Config.option(Config.Redacted("MAIL_SECRET")),
 			mcpToken: yield* Config.option(Config.Redacted("MCP_TOKEN")),
@@ -118,15 +131,7 @@ export const AppConfigLive = Layer.effect(
 				key,
 				workspace: "hack-club-interns",
 			})),
-			hrAdmins: yield* Config.String("HR_ADMINS").pipe(
-				Config.withDefault(""),
-				Config.map((ids) =>
-					ids
-						.split(",")
-						.map((id) => id.trim())
-						.filter((id) => id !== ""),
-				),
-			),
+			hrAdmins: yield* userIds("HR_ADMINS"),
 		};
 	}).pipe(
 		Effect.provideServiceEffect(

@@ -171,7 +171,7 @@ export const freshName = (used: ReadonlySet<string>, suggested?: string): string
 	return `${base}-${counter}`;
 };
 
-/** An intern's signature emoji, looked up on semoji, so a custom Hack Club emoji can sign the message. */
+/** An intern's signature emoji, looked up on semoji when there is one, so a custom emoji can sign the message. */
 export const newPersona = (number: number, name: string, emoji?: string): Persona => ({
 	name,
 	number,

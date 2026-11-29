@@ -90,7 +90,7 @@ const wall = HttpRouter.add(
 	"GET",
 	"/api/wall",
 	Effect.gen(function* () {
-		const { slackUrl } = yield* AppConfig;
+		const slackUrl = (yield* Slack).workspaceUrl;
 		const hr = yield* Hr;
 		const all = yield* (yield* Interns).all;
 		return yield* HttpServerResponse.json(

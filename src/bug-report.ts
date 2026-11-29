@@ -9,6 +9,10 @@ import { badge } from "./persona.ts";
 import { type MessageEvent, Slack } from "./slack.ts";
 import { describeStep, statsOf } from "./timeline.ts";
 
+/** BUGREPORT works for the maintainer plus anyone in BUGREPORT_USERS: theirs, anywhere HR can see it, files a bug report. */
+export const canBugreport = (user: string, maintainer: string, extra: ReadonlyArray<string>) =>
+	user === maintainer || extra.includes(user);
+
 /** Bug reports for the maintainers; `stints` says when each working intern's current stint began. */
 export const makeReporter = (watchUrl: (intern: Intern) => string, stints: ReadonlyMap<number, number>) =>
 	Effect.gen(function* () {
