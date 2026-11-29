@@ -21,6 +21,9 @@ import {
 import { planBlocks, watchLink } from "./progress.ts";
 import { type ContextLine, type MessageEvent, Slack } from "./slack.ts";
 
+/** raygen's Slack user ID: their DEBUGSHARE in an intern's thread files a bug report. */
+const MAINTAINER = "U08R4KDL6UF";
+
 /** How long one stint may run before HR lets the intern go with cause. */
 const SHIFT = "15 minutes";
 
@@ -244,8 +247,8 @@ export class Hr extends Context.Service<
 				yield* Effect.logInfo(`fired ${badge(p)} after ${((now - stintStart) / 1000).toFixed(1)}s (${mood})`);
 			});
 
-			/** Sends an intern's bug report, with where it happened and its Sprite's health, to the maintainers' Amp thread. */
-			const report = (intern: Intern, stintStart: number, issue: Issue) =>
+			/** Sends a bug report about an intern's shift (theirs, or raygen's DEBUGSHARE) with its Sprite's health to the maintainers. */
+			const report = (intern: Intern, issue: Issue, source: "intern" | "debugshare") =>
 				Effect.gen(function* () {
 					if (Option.isNone(feedbackUrl)) return undefined;
 					const id = `intern-bug-${randomUUID().slice(0, 8)}`;
@@ -255,15 +258,19 @@ export class Hr extends Context.Service<
 					);
 					const body = {
 						id,
+						source,
 						title: issue.title.slice(0, 200),
-						details: issue.details.slice(0, 8000),
+						details: issue.details.slice(-8000),
 						intern: badge(personaOf(intern)),
 						sprite: intern.sprite,
 						conversationId: intern.conversationId,
 						requester: intern.requester,
 						slackThread: yield* slack.permalink(intern.channel, intern.threadTs),
 						transcript: watchUrl(intern),
-						minutesIntoShift: Math.round((Date.now() - stintStart) / 60_000),
+						status: intern.status,
+						minutesIntoShift: stints.has(intern.number)
+							? Math.round((Date.now() - (stints.get(intern.number) as number)) / 60_000)
+							: null,
 						diagnostics,
 					};
 					yield* Effect.tryPromise(async (signal) => {
@@ -324,7 +331,7 @@ export class Hr extends Context.Service<
 					.work(intern.conversationId, input, {
 						say: (text) => Effect.runPromise(slack.post(intern.channel, intern.threadTs, text, p).pipe(Effect.ignore)),
 						handIn: (work) => Effect.runSync(Ref.set(handedIn, work)),
-						report: (issue) => Effect.runPromise(report(intern, start, issue)),
+						report: (issue) => Effect.runPromise(report(intern, issue, "intern")),
 					})
 					.pipe(
 						Effect.timeout(SHIFT),
@@ -528,9 +535,25 @@ export class Hr extends Context.Service<
 				const user = event.user as string;
 				const threadTs = event.thread_ts ?? event.ts;
 
-				// A reply in a working intern's thread goes to that intern.
 				if (event.thread_ts) {
 					const current = yield* interns.byThread(event.channel, event.thread_ts);
+					// raygen's DEBUGSHARE in an intern's thread is a bug report about Intern HR itself, not a message to the intern.
+					if (Option.isSome(current) && user === MAINTAINER && /\bDEBUGSHARE\b/.test(text)) {
+						if (!(yield* slack.confirm(event))) return;
+						const lines = yield* slack.context(event.channel, event.thread_ts);
+						const note = text.replace(/\bDEBUGSHARE\b/g, "").trim();
+						const id = yield* report(
+							current.value,
+							{
+								title: `DEBUGSHARE from raygen${note ? `: ${note.split("\n")[0]?.slice(0, 150)}` : ""}`,
+								details: `raygen wrote in the intern's Slack thread: "${text}"\n\nThe thread, oldest first:\n${transcript(lines.slice(-40))}`,
+							},
+							"debugshare",
+						);
+						yield* slack.react(event.channel, event.ts, id ? "bug" : "x");
+						return;
+					}
+					// A reply in a working intern's thread goes to that intern.
 					if (Option.isSome(current) && current.value.status === "working") {
 						if (!(yield* slack.confirm(event))) return;
 						const who = yield* slack.userName(user);
