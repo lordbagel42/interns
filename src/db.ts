@@ -30,6 +30,8 @@ export const Intern = Schema.Struct({
 	networkPolicy: Schema.NullOr(Schema.String),
 	/** Secret part of the intern's read-only transcript URL. */
 	viewKey: Schema.String,
+	/** The coordinator's number for everyone on a team, the coordinator included; null for an intern working alone. */
+	team: Schema.NullOr(Schema.Int),
 });
 export type Intern = typeof Intern.Type;
 
@@ -63,6 +65,8 @@ export class Interns extends Context.Service<
 		byThread(channel: string, threadTs: string): Effect.Effect<Option.Option<Intern>>;
 		/** Everyone ever hired into a Slack thread, oldest first: a team, or one intern and their rehires. */
 		inThread(channel: string, threadTs: string): Effect.Effect<ReadonlyArray<Intern>>;
+		/** A team by its coordinator's number, coordinator first. */
+		onTeam(team: number): Effect.Effect<ReadonlyArray<Intern>>;
 		byViewKey(key: string): Effect.Effect<Option.Option<Intern>>;
 		byName(name: string): Effect.Effect<ReadonlyArray<Intern>>;
 		readonly working: Effect.Effect<ReadonlyArray<Intern>>;
@@ -98,6 +102,7 @@ export class Interns extends Context.Service<
 					one(
 						sql`SELECT * FROM interns WHERE channel = ${channel} AND threadTs = ${threadTs} ORDER BY hiredAt DESC LIMIT 1`,
 					),
+				onTeam: (team) => rows(sql`SELECT * FROM interns WHERE team = ${team} ORDER BY hiredAt, number`),
 				inThread: (channel, threadTs) =>
 					rows(
 						sql`SELECT * FROM interns WHERE channel = ${channel} AND threadTs = ${threadTs} ORDER BY hiredAt, number`,
@@ -181,6 +186,10 @@ const Migrations = SqliteMigrator.layer({
 			const sql = yield* SqlClient.SqlClient;
 			// Each OpenUI card's program and $state, by "channel:ts", so its buttons keep working across restarts.
 			yield* sql`CREATE TABLE cards (id TEXT PRIMARY KEY, source TEXT NOT NULL, state TEXT NOT NULL)`;
+		}),
+		"0006_teams": Effect.gen(function* () {
+			const sql = yield* SqlClient.SqlClient;
+			yield* sql`ALTER TABLE interns ADD COLUMN team INTEGER`;
 		}),
 	}),
 });
