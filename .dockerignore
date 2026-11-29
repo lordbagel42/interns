@@ -1,0 +1,5 @@
+node_modules
+.amp
+.git
+slack/.slack
+*.sqlite*
