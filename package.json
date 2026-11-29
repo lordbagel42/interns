@@ -9,9 +9,11 @@
 	"packageManager": "pnpm@10.24.0",
 	"scripts": {
 		"start": "node src/main.ts",
+		"bootstrap": "pnpm install && pnpm --dir web install && pnpm --dir sprite/openui install",
 		"check": "tsc --noEmit",
-		"lint": "biome check .",
-		"format": "biome check --write ."
+		"lint": "biome check . && oxlint --deny-warnings && shellcheck --severity=warning sprite/*.sh",
+		"format": "biome check --write .",
+		"ci": "pnpm lint && pnpm check && pnpm --dir web check && pnpm --dir web build && pnpm --dir sprite/openui check && pnpm --dir sprite/openui build"
 	},
 	"dependencies": {
 		"@earendil-works/chord": "1.7.0",
@@ -33,6 +35,8 @@
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.9",
 		"@types/node": "^24.19.4",
+		"oxlint": "^1.95.0",
+		"shellcheck": "^4.1.0",
 		"typescript": "^5.9.3"
 	}
 }

@@ -1,0 +1,10 @@
+{
+	"$schema": "./node_modules/oxlint/configuration_schema.json",
+	"categories": {
+		"correctness": "error"
+	},
+	"ignorePatterns": ["web/src/lib/components/ui/**", "web/src/lib/utils.ts", "web/dist/**", "sprite/openui/dist/**"],
+	"rules": {
+		"max-lines": ["error", { "max": 800, "skipBlankLines": true, "skipComments": true }]
+	}
+}

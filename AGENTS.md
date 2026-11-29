@@ -1,0 +1,14 @@
+# Intern HR
+
+## Checks
+
+- Run `pnpm run ci` before every commit and push, and fix everything it reports. Do not push a change that fails it locally. It runs the same checks as GitHub Actions (`.github/workflows/ci.yml`) on all three projects (the front desk in `src/`, the wall in `web/`, and the dashboard site in `sprite/openui/`): Biome, oxlint, shellcheck, `tsc`, `svelte-check`, and both builds.
+- Run `pnpm run bootstrap` once first; it installs all three projects. (`pnpm ci` and `pnpm setup` are pnpm's own commands, so use `pnpm run`.)
+- CI also builds the Docker image Fly deploys. If you change the `Dockerfile` and have Docker, run `docker build .` too.
+- Run `pnpm format` to fix Biome's formatting and import order.
+- Do not turn off a lint rule, raise a limit, or add an ignore comment to make CI pass. Fix the code. Change `biome.json` or `.oxlintrc.json` only when that is the task.
+
+## File size
+
+- oxlint fails any file over 800 lines of code (blank lines and comments do not count). When a change takes a file near that limit, split it along a real boundary first, such as one service, one feature, or the prompt text, instead of trimming lines.
+- `src/hr.ts` holds HR's service: message routing and the shift loop. Its parts live next to it: prompts and briefs in `briefs.ts`, hiring, rehiring and hire_teammate in `hiring.ts`, a new intern's persona and badge in `onboarding.ts`, the end of a shift in `firing.ts`, desks in `desks.ts`, the team board and roster in `team.ts`, the waitlist in `waitlist.ts`, the message and unsend tools in `elsewhere.ts`, quick replies in `quick-reply.ts`, bug reports in `bug-report.ts`, and the shift clock in `shift-clock.ts`. `src/office.ts` runs the interns' agent loops on their Sprites; the tools only interns have are in `src/tools.ts`. Put new code in the file that owns that part.
