@@ -1,7 +1,7 @@
 export type Persona = {
 	readonly name: string;
 	readonly number: number;
-	/** Slack emoji shortcode without colons, used as the intern's avatar. */
+	/** Slack emoji shortcode without colons, the intern's signature emoji in what they say. */
 	readonly emoji: string;
 	readonly quirk: string;
 	readonly school: string;
@@ -107,10 +107,14 @@ export const inventedPersona = (
 	};
 };
 
+/** The intern's face: their Slack avatar, their badge photo and their picture on the Wall. The same intern always gets the same one. */
+export const portrait = (p: Pick<Persona, "name" | "number">) =>
+	`https://api.dicebear.com/9.x/notionists/png?seed=${encodeURIComponent(`${p.name}-${p.number}`)}&backgroundColor=b6e3f4,c0aede,d1d4f9,ffd5dc,ffdfbf`;
+
 export const badge = (p: Persona) => `${p.name} (Intern #${p.number.toLocaleString("en-US")})`;
 
 /**
- * The badge HR prints for a new hire, as an OpenUI card program: an ID photo, the intern's details and a link to watch
+ * The badge HR prints for a new hire, as an OpenUI card program: their portrait, the intern's details and a link to watch
  * them work, with a button that flips it over to the back.
  */
 export const badgeCard = (
@@ -122,14 +126,13 @@ export const badgeCard = (
 	const id = `INT-${String(p.number).padStart(4, "0")}`;
 	// A made-up barcode, the same for the same intern.
 	const bars = [...`${p.name}${p.number}`].map((c) => "▌│║▍█"[c.charCodeAt(0) % 5]).join("");
-	const photo = `https://api.dicebear.com/9.x/notionists/png?seed=${encodeURIComponent(`${p.name}-${p.number}`)}&backgroundColor=b6e3f4,c0aede,d1d4f9,ffd5dc,ffdfbf`;
 	// Few blocks and no Fields grid, which Slack stacks into one tall column on narrow screens. "#11" would turn into a
 	// link to a channel named 11, so the number goes without it.
 	return `root = Root([header, face, barcode, actions])
 $back = false
 header = Header(${s(o.rehires > 0 ? `INTERN · REISSUED BADGE (REHIRE ${o.rehires})` : "INTERN · TEMPORARY BADGE")})
 face = $back ? backSide : front
-front = Section(${s(`*${p.name}* :${p.emoji}:\nIntern ${p.number.toLocaleString("en-US")} · _${p.school}_\n*Supervisor:* ${o.supervisor} · *Desk:* ${o.desk}`)}, Image(${s(photo)}, ${s(`ID photo of ${p.name}`)}))
+front = Section(${s(`*${p.name}* :${p.emoji}:\nIntern ${p.number.toLocaleString("en-US")} · _${p.school}_\n*Supervisor:* ${o.supervisor} · *Desk:* ${o.desk}`)}, Image(${s(portrait(p))}, ${s(`ID photo of ${p.name}`)}))
 backSide = Section(${s(`*Known issues:* ${p.quirk}\n*If found, return to:* Intern HR, front desk\n*Emergency contact:* ${o.supervisor}`)})
 barcode = Context(${s(`${bars}  \`${id}\` · issued <!date^${issued}^{date_short_pretty}|today> · expires when the task is done · escorted at all times`)})
 actions = Actions([Button($back ? "Flip to front" : "Flip badge", Action([@Set($back, !$back)])), LinkButton(${s(`Watch ${p.name} work`)}, ${s(o.watchUrl)})])`;

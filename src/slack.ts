@@ -5,7 +5,7 @@ import { type KnownBlock, WebClient } from "@slack/web-api";
 import { Context, Effect, Layer, Redacted, Schedule, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { AppConfig } from "./config.ts";
-import { badge, type Persona } from "./persona.ts";
+import { badge, type Persona, portrait } from "./persona.ts";
 
 export class SlackError extends Schema.TaggedError<SlackError>()("SlackError", {
 	method: Schema.String,
@@ -160,7 +160,7 @@ export class Slack extends Context.Service<
 			/** Who a message is from: an intern, or HR. */
 			const as = (persona?: Persona) =>
 				persona
-					? { username: badge(persona), icon_emoji: `:${persona.emoji}:` }
+					? { username: badge(persona), icon_url: portrait(persona) }
 					: { username: "Intern HR", icon_emoji: ":card_index_dividers:" };
 
 			// OpenUI cards: the program and $state of each card live in SQLite, and every click re-runs the program with no

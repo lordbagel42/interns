@@ -9,7 +9,7 @@ import * as Card from "$lib/components/ui/card/index.js";
 import * as Empty from "$lib/components/ui/empty/index.js";
 import { Skeleton } from "$lib/components/ui/skeleton/index.js";
 import { clock, day, dur } from "$lib/transcript.js";
-import { type FormerIntern, glyph, MOODS, stats } from "$lib/wall.js";
+import { type FormerIntern, MOODS, stats } from "$lib/wall.js";
 
 let interns = $state<FormerIntern[] | null>(null);
 let offline = $state(false);
@@ -57,9 +57,7 @@ const n = (x: number) => x.toLocaleString("en-US");
 {/snippet}
 
 {#snippet avatar(i: FormerIntern)}
-	<div class="grid size-11 shrink-0 place-items-center rounded-xl bg-muted text-2xl ring-1 ring-foreground/10" aria-hidden="true">
-		{glyph(i.emoji)}
-	</div>
+	<img src={i.portrait} alt="" class="size-11 shrink-0 rounded-xl bg-muted ring-1 ring-foreground/10" />
 {/snippet}
 
 <div class="min-h-dvh">

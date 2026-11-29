@@ -2,8 +2,8 @@
 export type FormerIntern = {
 	number: number;
 	name: string;
-	/** Slack shortcode without colons, from persona.ts's EMOJI. */
-	emoji: string;
+	/** Their face, the same picture as their Slack avatar and badge photo. */
+	portrait: string;
 	school: string;
 	status: "working" | "fired" | "retired";
 	jobTitle: string | null;
@@ -17,22 +17,6 @@ export type FormerIntern = {
 	clockedInAt: number | null;
 	slack: string | null;
 };
-
-const EMOJI: Record<string, string> = {
-	tada: "🎉",
-	nerd_face: "🤓",
-	pleading_face: "🥺",
-	rocket: "🚀",
-	saluting_face: "🫡",
-	sweat_smile: "😅",
-	star2: "🌟",
-	paperclip: "📎",
-	unicorn_face: "🦄",
-	hatching_chick: "🐣",
-	coffee: "☕",
-	sparkles: "✨",
-};
-export const glyph = (shortcode: string) => EMOJI[shortcode] ?? "🪪";
 
 export const MOODS = {
 	smug: { label: "Smug", tone: "border-emerald-500/30 bg-emerald-500/10 text-emerald-400" },

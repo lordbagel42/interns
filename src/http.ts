@@ -5,6 +5,7 @@ import { AppConfig } from "./config.ts";
 import { Interns } from "./db.ts";
 import { Hr } from "./hr.ts";
 import { Office } from "./office.ts";
+import { portrait } from "./persona.ts";
 import { Envelope, MessageEvent, Slack } from "./slack.ts";
 import { toolTitle } from "./timeline.ts";
 
@@ -87,7 +88,7 @@ const wall = HttpRouter.add(
 			all.map((i) => ({
 				number: i.number,
 				name: i.name,
-				emoji: i.emoji,
+				portrait: portrait(i),
 				school: i.school,
 				status: i.status,
 				jobTitle: i.jobTitle,
