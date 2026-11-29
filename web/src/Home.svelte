@@ -47,7 +47,7 @@ const TERMS = [
 	{
 		term: "No keys",
 		detail:
-			"There are no GitHub or Slack keys on an intern’s computer. GitHub goes through a gateway, and Slack goes through HR.",
+			"There are no GitHub or Slack keys on an intern’s computer. GitHub and web search go through Sprites connectors (GitHub and Firecrawl), which add the credentials on Sprites’ side, and Slack goes through HR.",
 	},
 	{
 		term: "Pull requests only",
@@ -64,9 +64,9 @@ const TERMS = [
 			"An intern who is stuck, or told to get a review, calls in a principal engineer (Claude), who reads the change on the same computer and answers in the thread.",
 	},
 	{
-		term: "Fifteen minutes, at most",
+		term: "Fifteen-minute shifts",
 		detail:
-			"A shift ends when the job is handed in, or after 15 minutes. HR fires the intern either way, and the desk goes to the next one.",
+			"A shift ends when the job is handed in, or after 15 minutes. HR fires the intern either way. Rehire them in the thread for another shift on the same computer; the Wall counts every shift.",
 	},
 	{
 		term: "Everything on the record",

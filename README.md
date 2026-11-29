@@ -9,8 +9,8 @@ See it at [interns.raygen.dev](https://interns.raygen.dev): a demo video, and th
 - **Intern HR** is the Slack bot. It reads the request, invents an intern (a name, a quirk, a badge) and hires them. This repository is HR's front desk: one Node server.
 - **Each intern works on a [Fly.io Sprite](https://sprites.dev)**, a sandboxed Linux computer with a shell, a browser, Postgres and the usual toolchains. Nothing runs on your machine.
 - **The model is served by [Fireworks AI](https://fireworks.ai)**, fast enough that you can watch a shift on the intern's live transcript page.
-- **Interns hold no keys.** GitHub goes through a gateway as an account that owns nothing, so an intern can only push to a shared fork and every change reaches you as a pull request. Slack goes through HR.
-- **A shift lasts at most 15 minutes.** Then the intern hands in and is fired. Their last words go on the Wall.
+- **Interns hold no keys.** GitHub goes through a [Sprites connector](https://docs.sprites.dev/concepts/connectors) as an account that owns nothing, so an intern can only push to a shared fork and every change reaches you as a pull request. Web search uses a Firecrawl connector, and mail and permanent pages use Custom API connectors. Slack goes through HR.
+- **A shift lasts at most 15 minutes.** Then the intern hands in and is fired. Rehiring them in the thread starts another shift on the same computer, and the Wall counts every shift. Their last words go on the Wall.
 
 ## Run your own
 
