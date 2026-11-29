@@ -1,5 +1,6 @@
-import { mkdirSync } from "node:fs";
-import { Config, Context, Effect, Layer, Option, type Redacted } from "effect";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { parseEnv } from "node:util";
+import { Config, ConfigProvider, Context, Effect, Layer, Option, type Redacted } from "effect";
 
 /**
  * Who may hire or rehire an intern when HIRE_USERS is not set: raygen, niko and Parker Rupe.
@@ -7,6 +8,11 @@ import { Config, Context, Effect, Layer, Option, type Redacted } from "effect";
  * niko gave the other two IDs in the Slack thread. They are in the order niko wrote them.
  */
 const HIRE_USERS_DEFAULT = "U08R4KDL6UF,U08SF8MVC82,U08SPJPNKDZ";
+
+const DATA_DIR = Config.String("DATA_DIR").pipe(Config.withDefault(`${process.env.HOME}/.local/share/intern`));
+
+/** Settings that HR's back office changed, in .env format on the volume. They override the environment at boot. */
+export const settingsFile = (dataDir: string) => `${dataDir}/settings.env`;
 
 /** Everything the front desk reads from its environment. */
 export class AppConfig extends Context.Service<
@@ -41,6 +47,8 @@ export class AppConfig extends Context.Service<
 		readonly hireUsers: ReadonlyArray<string>;
 		/** A Claude Code OAuth token from `claude setup-token`, for the senior engineer; off without it. */
 		readonly claudeToken: Option.Option<Redacted.Redacted>;
+		/** Slack user IDs, besides raygen, that Intern HR's back office takes orders from: logs, settings, any HR message. */
+		readonly hrAdmins: ReadonlyArray<string>;
 		/** Honcho, where HR remembers people and past internships; memory is off without a key. */
 		readonly honcho: Option.Option<{
 			readonly key: Redacted.Redacted;
@@ -52,9 +60,7 @@ export class AppConfig extends Context.Service<
 export const AppConfigLive = Layer.effect(
 	AppConfig,
 	Effect.gen(function* () {
-		const dataDir = yield* Config.String("DATA_DIR").pipe(
-			Config.withDefault(`${process.env.HOME}/.local/share/intern`),
-		);
+		const dataDir = yield* DATA_DIR;
 		mkdirSync(dataDir, { recursive: true });
 		return {
 			port: yield* Config.Port("PORT").pipe(Config.withDefault(8080)),
@@ -97,6 +103,25 @@ export const AppConfigLive = Layer.effect(
 				key,
 				workspace: "hack-club-interns",
 			})),
+			hrAdmins: yield* Config.String("HR_ADMINS").pipe(
+				Config.withDefault(""),
+				Config.map((ids) =>
+					ids
+						.split(",")
+						.map((id) => id.trim())
+						.filter((id) => id !== ""),
+				),
+			),
 		};
-	}),
+	}).pipe(
+		Effect.provideServiceEffect(
+			ConfigProvider.ConfigProvider,
+			Effect.gen(function* () {
+				const settings = settingsFile(yield* DATA_DIR);
+				const overrides = existsSync(settings) ? parseEnv(readFileSync(settings, "utf8")) : {};
+				// process.env only types its values as possibly undefined; it never holds one.
+				return ConfigProvider.fromEnv({ env: { ...process.env, ...overrides } as Record<string, string> });
+			}),
+		),
+	),
 );

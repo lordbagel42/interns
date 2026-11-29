@@ -191,6 +191,11 @@ const Migrations = SqliteMigrator.layer({
 			const sql = yield* SqlClient.SqlClient;
 			yield* sql`ALTER TABLE interns ADD COLUMN team INTEGER`;
 		}),
+		"0007_back_office_threads": Effect.gen(function* () {
+			const sql = yield* SqlClient.SqlClient;
+			// HR back office conversation for each Slack thread an admin asked it something in.
+			yield* sql`CREATE TABLE back_office_threads (channel TEXT NOT NULL, threadTs TEXT NOT NULL, conversationId INTEGER NOT NULL, PRIMARY KEY (channel, threadTs))`;
+		}),
 	}),
 });
 

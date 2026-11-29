@@ -16,6 +16,7 @@ import {
 	Schema,
 	Semaphore,
 } from "effect";
+import { BackOffice } from "./back-office.ts";
 import { AppConfig } from "./config.ts";
 import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
 import { funnyEmoji } from "./emoji.ts";
@@ -69,6 +70,7 @@ const LISTEN_UNTIL_MS = 45 * 60_000;
 
 const Triage = Schema.Struct({
 	for_intern: Schema.Boolean,
+	for_hr: Schema.optional(Schema.Boolean),
 	task: Schema.String,
 	team: Schema.optional(Schema.Number),
 });
@@ -90,14 +92,15 @@ Invent one intern who fits the conversation's vibe and the task.
 - emoji: exactly one of: ${EMOJI.join(", ")}.
 Reply with JSON only: {"name": string, "emoji": string, "quirk": string, "school": string}.`;
 
-const ReplyTriage = Schema.Struct({ to: Schema.Literals(["intern", "new", "fire", "nobody"]) });
+const ReplyTriage = Schema.Struct({ to: Schema.Literals(["intern", "new", "fire", "hr", "nobody"]) });
 
 const REPLY_PROMPT = `An AI intern is working on a task inside a Slack thread, and someone just posted in that thread. Decide who the message is for:
 - "intern": talking to the intern or about its work: a question ("wendell whats the url"), an instruction, a correction, or information it needs.
 - "new": asking for a different intern to do a separate task ("can i have an intern blow up @sam", "get another intern on this").
 - "fire": telling HR to fire, stop or dismiss this intern now ("fire ines", "ok you're done", "stop, go home", "you're fired"). Not a joke about firing someone else, and not a question like "will they get fired?".
+- "hr": asking HR itself, not the intern, to run the office: delete or edit HR's or an intern's messages, read logs or config, change a setting, look up or fix records.
 - "nobody": side chatter between people that needs nothing from the intern.
-When unsure between "intern" and "nobody", choose "intern". Reply with JSON only: {"to": "intern" | "new" | "fire" | "nobody"}.`;
+When unsure between "intern" and "nobody", choose "intern". Reply with JSON only: {"to": "intern" | "new" | "fire" | "hr" | "nobody"}.`;
 
 const QuickReply = Schema.Struct({ reply: Schema.String });
 
@@ -114,7 +117,8 @@ const TRIAGE_PROMPT = `You screen Slack messages for "Intern HR", a bot that hir
 Decide whether the message is asking an intern to do something now. "intern come fix this", "hey intern, summarize this thread", "can an intern check why CI fails" are requests. Talking about interns ("our intern program", "I was an intern at Google", "the intern did great") is not.
 If it is a request, restate the task in one or two plain sentences, resolving words like "this" from the conversation when you can.
 Also decide how many interns they ask for: 1, unless the message asks for several to work together ("get 3 interns on this", "a team of interns", "two interns build this"). Use the number they give, however large.
-Reply with JSON only: {"for_intern": boolean, "task": string, "team": number}. Use "" for task when for_intern is false.`;
+Separately, set for_hr to true when the message asks HR itself, not an intern, to run the office: delete or edit HR's or an intern's messages, read logs or config, change a setting, look up or fix records. Then for_intern is false.
+Reply with JSON only: {"for_intern": boolean, "for_hr": boolean, "task": string, "team": number}. Use "" for task when for_intern is false.`;
 
 const instructions = (
 	p: Persona,
@@ -282,6 +286,7 @@ export class Hr extends Context.Service<
 			const memory = yield* Memory;
 			const github = yield* Github;
 			const interns = yield* Interns;
+			const backOffice = yield* BackOffice;
 			const llm = yield* Llm;
 			const seats = yield* Semaphore.make(maxInterns);
 			const onShift = yield* Ref.make(0);
@@ -1495,6 +1500,15 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 					return;
 				}
 
+				// An admin's message in a thread the back office answered goes on to it.
+				if (
+					event.thread_ts &&
+					backOffice.isAdmin(user) &&
+					(yield* backOffice.handles(event.channel, event.thread_ts)) &&
+					(yield* slack.confirm(event))
+				)
+					return yield* backOffice.handle(event);
+
 				// A reply in a working intern's thread usually goes to that intern; triage skips chatter and spots new requests.
 				let confirmed = false;
 				let newRequest = false;
@@ -1516,6 +1530,7 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 							.pipe(Effect.orElseSucceed(() => ({ to: "intern" as const })));
 						yield* Effect.logInfo(`reply in ${badge(personaOf(lead))}'s thread from ${who}: ${to}`);
 						if (to === "nobody") return;
+						if (to === "hr" && backOffice.isAdmin(user)) return yield* backOffice.handle(event);
 						// A reply that names someone on a team is for them; otherwise it's for everyone.
 						const named = crew.filter((i) =>
 							new RegExp(`\\b${i.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text),
@@ -1671,10 +1686,14 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 						TRIAGE_PROMPT,
 						`Conversation (oldest first):\n${transcript(lines)}\n\nMessage to screen:\n${text}`,
 					)
-					.pipe(Effect.orElseSucceed(() => ({ for_intern: direct, task: text, team: 1 })));
+					.pipe(Effect.orElseSucceed(() => ({ for_intern: direct, for_hr: false, task: text, team: 1 })));
 				yield* Effect.logInfo(
 					`triaged ${event.channel}:${event.ts} in ${((Date.now() - seen) / 1000).toFixed(1)}s: ${triage.for_intern}`,
 				);
+				if (triage.for_hr && backOffice.isAdmin(user)) {
+					yield* release;
+					return yield* backOffice.handle(event);
+				}
 				// Mentioning HR is not a task by itself: "@Intern HR" alone or "@Intern HR thanks" hires nobody.
 				if (!triage.for_intern && !newRequest) {
 					if (direct && !text.replace(/<@[A-Z0-9]+>/g, "").trim())

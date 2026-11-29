@@ -22,6 +22,10 @@ primary_region = "sjc"
     method = "GET"
     path = "/healthz"
 
+# HR's back office restarts the front desk to apply settings; any exit should bring it back.
+[[restart]]
+  policy = "always"
+
 [[vm]]
   size = "shared-cpu-1x"
   memory = "2gb"

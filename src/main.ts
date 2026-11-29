@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { NodeHttpServer, NodeRuntime } from "@effect/platform-node";
 import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
+import { BackOffice } from "./back-office.ts";
 import { AppConfig, AppConfigLive } from "./config.ts";
 import { DbLive, Interns } from "./db.ts";
 import { Github } from "./github.ts";
@@ -18,7 +19,7 @@ const Base = Layer.mergeAll(Interns.layer, Slack.layer, Office.layer, Memory.lay
 	Layer.provideMerge(AppConfigLive),
 );
 
-const App = Hr.layer.pipe(Layer.provideMerge(Base));
+const App = Hr.layer.pipe(Layer.provideMerge(BackOffice.layer), Layer.provideMerge(Base));
 
 /** On boot, interns who were mid-shift when the process stopped lose their desk. */
 const Recover = Layer.effectDiscard(
