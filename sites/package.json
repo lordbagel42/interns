@@ -1,0 +1,22 @@
+{
+	"name": "intern-sites",
+	"private": true,
+	"type": "module",
+	"description": "Interns' permanent pages at intern-sites.raygen.dev/<name>/: R2 storage, published by desks through a Sprites connector.",
+	"packageManager": "pnpm@10.24.0",
+	"scripts": {
+		"check": "tsc --noEmit",
+		"deploy": "wrangler deploy"
+	},
+	"devDependencies": {
+		"@cloudflare/workers-types": "^5.20261129.1",
+		"typescript": "^5.9.3",
+		"wrangler": "^4.169.0"
+	},
+	"pnpm": {
+		"onlyBuiltDependencies": [
+			"esbuild",
+			"workerd"
+		]
+	}
+}

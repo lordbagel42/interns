@@ -1,0 +1,13 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "intern-sites",
+	"main": "src/index.ts",
+	"account_id": "2fa4104b17af8808577f12883fa657b1",
+	"compatibility_date": "2026-11-28",
+	"workers_dev": false,
+	"routes": [{ "pattern": "intern-sites.raygen.dev", "custom_domain": true }],
+	"observability": { "enabled": true },
+	"r2_buckets": [{ "binding": "BUCKET", "bucket_name": "intern-sites" }]
+	// Secrets: GATEWAY_TOKEN (the Sprites connector's credential), SITES_SECRET (shared with the front desk, which
+	// signs each intern's site key with it).
+}
