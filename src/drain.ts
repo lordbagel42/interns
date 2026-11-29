@@ -2,7 +2,7 @@ import { awaitWithContext } from "@earendil-works/chord/context";
 import { type ConversationId, defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
 
 /** Seconds a bash command may run when it sets no timeout of its own, so a hung command can't eat a whole shift. */
-export const BASH_TIMEOUT_S = 300;
+export const BASH_TIMEOUT_S = 60;
 
 /**
  * Tool calls across a front desk shutdown. While the front desk drains for a deploy, a tool call that has not started
