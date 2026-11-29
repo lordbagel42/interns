@@ -40,18 +40,29 @@ export const makeHiring = (hr: {
 		const { watchUrl, cast, onboard, claimDesk, roster, onboarded, shift } = hr;
 
 		/** What HR remembers that could help with a task, as a section for the intern's assignment. */
-		const recollection = (requester: string, task: string) =>
-			memory
-				.recall(
-					`An intern is about to work for ${requester} on this task: ${task}\nWhat from earlier internships would help: ${requester}'s preferences and earlier requests to interns, and how past interns handled similar work? A few short bullet points. If nothing relevant is known, say exactly "nothing".`,
-				)
-				.pipe(
-					Effect.map((brief) =>
-						brief && !/^nothing\.?$/i.test(brief)
-							? `\n\nWhat HR remembers from earlier internships (may be out of date; recall asks for more):\n${brief}`
-							: "",
+		const recollection = (requester: string, handle: string, task: string) =>
+			Effect.all(
+				[
+					// Honcho's peer card and representation of the requester, which a question to recall leaves out.
+					memory.context(handle),
+					memory.recall(
+						`An intern is about to work for ${requester} on this task: ${task}\nWhat from earlier internships would help: ${requester}'s preferences and earlier requests to interns, and how past interns handled similar work? A few short bullet points. If nothing relevant is known, say exactly "nothing".`,
 					),
-				);
+				],
+				{ concurrency: "unbounded" },
+			).pipe(
+				Effect.map(([known, brief]) =>
+					[
+						known ? `What HR knows about ${requester} (may be out of date):\n${known}` : "",
+						brief && !/^nothing\.?$/i.test(brief)
+							? `What HR remembers from earlier internships (may be out of date; recall asks for more):\n${brief}`
+							: "",
+					]
+						.filter(Boolean)
+						.map((section) => `\n\n${section}`)
+						.join(""),
+				),
+			);
 
 		/** Each coordinator's assignment, for the teammates they hire, and their teammates' shifts. Lost on restart. */
 		const teams = new Map<number, { brief: string; shifts: Array<Fiber.Fiber<unknown, unknown>> }>();
@@ -88,7 +99,10 @@ export const makeHiring = (hr: {
 			);
 			yield* doing(`Wiping ${desk.name} back to a fresh computer, and checking what HR remembers about ${requester}…`);
 			const [, remembered] = yield* Effect.all(
-				[office.resetDesk(desk.name, desk.golden), recollection(requester, task)],
+				[
+					office.resetDesk(desk.name, desk.golden),
+					recollection(requester, yield* slack.userHandle(event.user ?? ""), task),
+				],
 				{ concurrency: "unbounded" },
 			);
 			yield* doing(`Opening ${persona.name}'s mailbox and starting their computer…`);
@@ -294,7 +308,11 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 				{ slackUser: event.user ?? "", handle: yield* slack.userHandle(event.user ?? ""), name: requester },
 				event.text ?? "",
 			);
-			const remembered = yield* recollection(requester, request || "whatever they ask in the thread");
+			const remembered = yield* recollection(
+				requester,
+				yield* slack.userHandle(event.user ?? ""),
+				request || "whatever they ask in the thread",
+			);
 			yield* shift({ ...intern, rehires: former.rehires + 1 }, `${input}${remembered}`);
 		});
 
