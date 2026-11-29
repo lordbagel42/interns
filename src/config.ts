@@ -37,6 +37,8 @@ export class AppConfig extends Context.Service<
 		readonly bugreportUsers: ReadonlyArray<string>;
 		/** Extra Slack user IDs, besides raygen, allowed to hire or rehire an intern. Empty means anyone can hire. */
 		readonly hireUsers: ReadonlyArray<string>;
+		/** A Claude Code OAuth token from `claude setup-token`, for the senior engineer; off without it. */
+		readonly claudeToken: Option.Option<Redacted.Redacted>;
 		/** Honcho, where HR remembers people and past internships; memory is off without a key. */
 		readonly honcho: Option.Option<{
 			readonly key: Redacted.Redacted;
@@ -87,6 +89,7 @@ export const AppConfigLive = Layer.effect(
 						.filter((id) => id !== ""),
 				),
 			),
+			claudeToken: yield* Config.option(Config.Redacted("CLAUDE_CODE_OAUTH_TOKEN")),
 			honcho: Option.map(yield* Config.option(Config.Redacted("HONCHO_API_KEY")), (key) => ({
 				key,
 				workspace: "hack-club-interns",

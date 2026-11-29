@@ -13,11 +13,11 @@ import {
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
-import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { SpritesClient } from "@fly/sprites";
 import { createSpritesExtension, SpritesEnvPool } from "@flydotio/pi-durable-sprites";
 import { systemPrompt } from "@openuidev/channels/slack";
-import { Context, Effect, Layer, Redacted, Schema } from "effect";
+import { Context, Effect, Layer, Option, Redacted, Schema } from "effect";
 import { AppConfig } from "./config.ts";
 import { searchEmoji } from "./emoji.ts";
 import { type Subscription, WATCH_KINDS, type WatchKind, type WatchRequest } from "./github.ts";
@@ -176,7 +176,7 @@ export class Office extends Context.Service<
 	static readonly layer = Layer.effect(
 		Office,
 		Effect.gen(function* () {
-			const { spritesToken, dataDir } = yield* AppConfig;
+			const { spritesToken, dataDir, claudeToken } = yield* AppConfig;
 			const llm = yield* Llm;
 			const client = new SpritesClient(Redacted.value(spritesToken));
 			const sprites = yield* Effect.acquireRelease(
@@ -554,6 +554,65 @@ export class Office extends Context.Service<
 				},
 			});
 
+			/** The senior engineer: Claude, reached with a Claude Code token. It reads only what the intern sends it. */
+			const askSenior = async (question: string, context: string, big: boolean) => {
+				if (Option.isNone(claudeToken)) return "No senior engineer is in the office today. Solve it yourself.";
+				const res = await fetch("https://api.anthropic.com/v1/messages", {
+					method: "POST",
+					headers: {
+						authorization: `Bearer ${Redacted.value(claudeToken.value)}`,
+						"anthropic-version": "2023-06-01",
+						"anthropic-beta": "oauth-2025-04-20",
+						"content-type": "application/json",
+					},
+					body: JSON.stringify({
+						model: big ? "claude-opus-5-5" : "claude-sonnet-5-5",
+						max_tokens: 4000,
+						// Claude Code tokens only work for requests that identify as Claude Code.
+						system: [
+							{ type: "text", text: "You are Claude Code, Anthropic's official CLI for Claude." },
+							{
+								type: "text",
+								text: "Here you are the senior engineer at Hack Club's Intern HR. An AI intern who works on a Linux computer asks you for help. You cannot run commands or see their files: you see only what they send. Give a direct, correct answer: the cause, the fix, and the exact commands or code. If you need more information, say exactly what to check. Write in ASD-STE100 Simplified Technical English.",
+							},
+						],
+						messages: [{ role: "user", content: `${question}\n\n${context}`.trim() }],
+					}),
+					signal: AbortSignal.timeout(180_000),
+				});
+				const body = (await res.json().catch(() => ({}))) as {
+					content?: Array<{ type: string; text?: string }>;
+					error?: { message?: string };
+				};
+				if (!res.ok)
+					return `The senior engineer is unavailable (${res.status}: ${body.error?.message ?? "no reason"}). Solve it yourself.`;
+				return (
+					body.content?.flatMap((c) => (c.type === "text" && c.text ? [c.text] : [])).join("\n") ||
+					"The senior engineer said nothing."
+				);
+			};
+
+			const seniorEngineer = defineTool({
+				name: "ask_senior_engineer",
+				description:
+					"Ask the senior engineer (Claude) for help when you are stuck: a bug you cannot find, an error you do not understand, a design you are not sure about. They cannot see your computer, so include the code, the exact errors and what you tried. Ask after you try it yourself, not first. Set big to true only for a big, hard problem (a deep bug across many files, an architecture decision); it costs much more.",
+				parameters: obj({
+					question: str({ description: "What you need to know, in one or two sentences." }),
+					context: str({ description: "The relevant code, commands, exact error output and what you tried." }),
+					big: opt(bool({ description: "True only for a big, hard problem. It goes to a stronger, slower model." })),
+				}),
+				execute: async (args) => ({
+					output: [
+						{
+							type: "text",
+							text: await askSenior(args.question, args.context, args.big === true).catch(
+								(e: unknown) => `The senior engineer did not answer (${String(e)}). Solve it yourself.`,
+							),
+						},
+					],
+				}),
+			});
+
 			const registry = createRegistry();
 			registry.install(CodingTools);
 			registry.install(createSpritesExtension());
@@ -573,6 +632,7 @@ export class Office extends Context.Service<
 						teamMessage,
 						teamTasks,
 						hireTeammate,
+						seniorEngineer,
 						watchGithub,
 						watchStop,
 					],
