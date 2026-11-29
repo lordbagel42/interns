@@ -200,6 +200,12 @@ export const makeDesks = Effect.gen(function* () {
 						return yield* Effect.fail(
 							`${name} is already out of order${since(desk.outOfOrderSince)}: ${desk.outOfOrder}. Take another desk, or put it back in service first if that work is over.`,
 						);
+					// At most one desk is out of order, so hires always have the others.
+					const other = (yield* interns.desks).find((d) => d.outOfOrder !== null);
+					if (other)
+						return yield* Effect.fail(
+							`${other.name} is already out of order${since(other.outOfOrderSince)}: ${other.outOfOrder}. Only one desk may be out of order at a time, so interns keep somewhere to work. If its note says that work is yours, use that desk; otherwise wait until it's back in service.`,
+						);
 					if (refreshing.has(name))
 						return yield* Effect.fail(
 							`${name} is being set up again; try again in a few minutes or take another desk.`,

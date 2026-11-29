@@ -22,7 +22,7 @@ const instructions = (
 - Logs: ${dataDir}/front-desk.log, older in ${dataDir}/front-desk.log.1. Use tail and grep.
 - Databases: front-desk (interns, desks, Slack cards, pending hires), pi (every conversation of the interns and engineers) and back-office. Litestream backs them up as they change, so a write is permanent.
 - Settings: ${settingsFile(dataDir)} holds KEY=value lines that override the environment; they are read only at boot, so call restart_front_desk after changing it.
-- Desks are production Sprites that interns work on. Before you run anything on one, take it out of order with mark_desk_out_of_order, and return it with return_desk_to_service when you are done.`;
+- Desks are production Sprites that interns work on. Before you run anything on one, take it out of order with mark_desk_out_of_order, and return it with return_desk_to_service as soon as you are done. Only one desk can be out of order at a time.`;
 
 const MAX_OUTPUT = 30_000;
 const clip = (t: string) =>
@@ -153,7 +153,7 @@ const tools = [
 	{
 		name: "mark_desk_out_of_order",
 		description:
-			"Takes a desk out of order so HR hires and rehires nobody onto it, so no intern loses work to what you run there, such as restoring checkpoints, cloning, starting services or pushing test branches. Fails while an intern works there; take another desk. A fired intern whose files are on the desk retires, so their rehire goes to another desk.",
+			"Takes a desk out of order so HR hires and rehires nobody onto it, so no intern loses work to what you run there. Only one desk may be out of order at a time, so do all your testing on one desk and return it as soon as you finish. Use it before anything you run on a desk, such as restoring checkpoints, cloning, starting services or pushing test branches. Fails while an intern works there; take another desk. A fired intern whose files are on the desk retires, so their rehire goes to another desk.",
 		inputSchema: {
 			type: "object",
 			properties: {

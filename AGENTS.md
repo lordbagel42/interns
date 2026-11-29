@@ -11,7 +11,7 @@
 
 ## Testing on desks
 
-- The desks (`intern-desk-N` Sprites) are production. Before you run anything on one, take it out of order with the `intern-front-desk` MCP server's `mark_desk_out_of_order` tool, so HR assigns no intern there while you test, and put it back with `return_desk_to_service` when you are done. That server is the front desk's `/mcp` endpoint (`src/mcp.ts`), authenticated with the `MCP_TOKEN` Fly secret; it also runs commands on the front desk and on Sprites, queries the production databases, and calls the Sprites and Slack APIs.
+- The desks (`intern-desk-N` Sprites) are production. Before you run anything on one, take it out of order with the `intern-front-desk` MCP server's `mark_desk_out_of_order` tool, so HR assigns no intern there while you test, and put it back with `return_desk_to_service` as soon as you are done. Only one desk can be out of order at a time, so test on a single desk. That server is the front desk's `/mcp` endpoint (`src/mcp.ts`), authenticated with the `MCP_TOKEN` Fly secret; it also runs commands on the front desk and on Sprites, queries the production databases, and calls the Sprites and Slack APIs.
 
 ## Finishing a thread
 
