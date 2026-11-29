@@ -1,6 +1,6 @@
 import { Effect, Semaphore } from "effect";
 import { AppConfig } from "./config.ts";
-import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
+import { type Desk, holdsDesk, type Intern, Interns, personaOf } from "./db.ts";
 import { Office } from "./office.ts";
 import { badge } from "./persona.ts";
 import { Slack } from "./slack.ts";
@@ -45,8 +45,9 @@ export const makeDesks = Effect.gen(function* () {
 					const everyone = yield* interns.all;
 					const people = new Map(everyone.map((i) => [i.number, i]));
 					const at = (d: Desk) => (d.occupant === null ? undefined : people.get(d.occupant));
-					// A team shares one desk: it stays busy while anyone at it is still working.
-					const busy = new Set(everyone.filter((i) => i.status === "working").map((i) => i.sprite));
+					// A team shares one desk: it stays busy while anyone at it is still working. An intern on leave keeps
+					// their own desk too, with their files, for the wake.
+					const busy = new Set(everyone.filter(holdsDesk).map((i) => i.sprite));
 					const free = desks.filter((d) => !busy.has(d.name) && !refreshing.has(d.name) && d.outOfOrder === null);
 					const pick =
 						free.find((d) => at(d) === undefined) ??
@@ -93,7 +94,7 @@ export const makeDesks = Effect.gen(function* () {
 							const now = (yield* interns.desks).find((d) => d.name === desk.name) ?? desk;
 							const everyone = yield* interns.all;
 							if (now.outOfOrder !== null) return "out of order" as const;
-							if (everyone.some((i) => i.status === "working" && i.sprite === now.name)) return undefined;
+							if (everyone.some((i) => holdsDesk(i) && i.sprite === now.name)) return undefined;
 							const occupant = everyone.find((i) => i.number === now.occupant && i.status === "fired");
 							if (occupant) yield* interns.update(occupant.number, { status: "retired" });
 							yield* interns.saveDesk({ ...now, occupant: null });
@@ -171,6 +172,7 @@ export const makeDesks = Effect.gen(function* () {
 		return (yield* interns.desks)
 			.map((d) => {
 				const working = everyone.filter((i) => i.status === "working" && i.sprite === d.name);
+				const away = everyone.find((i) => i.number === d.occupant && i.status === "on_leave");
 				const fired = everyone.find((i) => i.number === d.occupant && i.status === "fired");
 				const state =
 					d.outOfOrder !== null
@@ -179,9 +181,11 @@ export const makeDesks = Effect.gen(function* () {
 							? "being set up again with the current provision.sh"
 							: working.length > 0
 								? `busy: ${working.map(who).join(", ")} working`
-								: fired
-									? `free; ${who(fired)} was fired and their files are still on it until the next hire`
-									: "free";
+								: away
+									? `held by ${who(away)}, on leave until their event`
+									: fired
+										? `free; ${who(fired)} was fired and their files are still on it until the next hire`
+										: "free";
 				return `${d.name}: ${state}`;
 			})
 			.join("\n");
@@ -211,7 +215,7 @@ export const makeDesks = Effect.gen(function* () {
 							`${name} is being set up again; try again in a few minutes or take another desk.`,
 						);
 					const everyone = yield* interns.all;
-					const working = everyone.filter((i) => i.status === "working" && i.sprite === name);
+					const working = everyone.filter((i) => holdsDesk(i) && i.sprite === name);
 					if (working.length > 0)
 						return yield* Effect.fail(
 							`${working.map((i) => badge(personaOf(i))).join(", ")} is working at ${name}. Take another desk, or wait until the shift ends.`,

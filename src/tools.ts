@@ -166,6 +166,28 @@ export const internTools = (office: {
 		},
 	});
 
+	const goOnLeave = defineTool({
+		name: "go_on_leave",
+		description:
+			'Pause your internship until an event happens, such as "wait until 1pm MST then retrigger CI". HR stops your clock now and keeps your files and your desk. At that time HR wakes you in this thread with the task you leave, and you continue where you stopped. Only a time works today (a delay, an ISO 8601 time, or a time and zone). Call it last: nothing else you do after it counts, so say one line in the thread, call this, then stop. A time HR cannot read comes back with a reason and no leave.',
+		parameters: obj({
+			until: str({
+				description:
+					'When to wake you: a delay ("in 30 minutes"), an ISO 8601 time with an offset ("2026-11-30T20:00:00Z"), or a time and zone ("1pm MST", "13:00 America/Denver"). A time of day means the next time it comes around.',
+			}),
+			task: str({ description: "What you do when you wake. HR gives you this text as your next task." }),
+		}),
+		execute: async (args, api) => {
+			const desk = desks.get(api.conversationId);
+			if (!desk)
+				return {
+					output: [{ type: "text" as const, text: "Nobody is listening right now; keep working." }],
+				};
+			const answer = await desk.leave(args.until, args.task);
+			return { output: [{ type: "text" as const, text: answer }] };
+		},
+	});
+
 	const reportIssue = defineTool({
 		name: "report_issue",
 		description:
@@ -569,6 +591,7 @@ If Slack says missing_scope, the bot lacks that permission: tell the thread whic
 		seniorEngineer,
 		watchGithub,
 		watchStop,
+		goOnLeave,
 		slackApi,
 		slackSearch,
 		slackFile,
