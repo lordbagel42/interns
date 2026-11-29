@@ -110,7 +110,8 @@ export class Llm extends Context.Service<
 							signal,
 							body: JSON.stringify({
 								model: llmModel,
-								max_tokens: long ? 3000 : 800,
+								// Nexus may route to a reasoning model, whose thinking counts against this limit too.
+								max_tokens: long ? 16_384 : 800,
 								response_format: { type: "json_object" },
 								messages: [
 									{ role: "system", content: system },
@@ -120,9 +121,11 @@ export class Llm extends Context.Service<
 						});
 						if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
 						const body = (await res.json()) as {
-							choices?: { message?: { content?: string } }[];
+							choices?: { message?: { content?: string }; finish_reason?: string }[];
 						};
 						const text = body.choices?.[0]?.message?.content ?? "";
+						if (body.choices?.[0]?.finish_reason === "length")
+							throw new Error(`the answer hit max_tokens after ${text.length} characters`);
 						// Some models wrap JSON in a code fence despite response_format.
 						return JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, "")) as unknown;
 					},
