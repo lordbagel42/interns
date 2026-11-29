@@ -2,7 +2,7 @@ import type { MessageRef, MessageStore } from "@openuidev/channels";
 import { createSlackUI, library } from "@openuidev/channels/slack";
 import { createParser } from "@openuidev/lang-core";
 import { type KnownBlock, WebClient } from "@slack/web-api";
-import { Context, Effect, Layer, Redacted, Schema } from "effect";
+import { Context, Effect, Layer, Redacted, Schedule, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { AppConfig } from "./config.ts";
 import { badge, type Persona } from "./persona.ts";
@@ -74,13 +74,17 @@ export class Slack extends Context.Service<
 		confirm(event: MessageEvent): Effect.Effect<boolean>;
 		userName(id: string): Effect.Effect<string>;
 		permalink(channel: string, ts: string): Effect.Effect<string | undefined>;
-		/** Uploads a file into a thread, as the Intern HR bot: Slack doesn't let file uploads take a persona. */
+		/**
+		 * Posts a file in a thread from an intern. Images go up privately and are shown in a message as the intern; Slack
+		 * file shares can't take a persona, so other files are shared by the Intern HR bot with the intern's name.
+		 */
 		upload(
 			channel: string,
 			threadTs: string,
 			filename: string,
 			data: Uint8Array,
 			comment: string,
+			persona: Persona,
 		): Effect.Effect<void, SlackError>;
 		/**
 		 * Posts an interactive OpenUI card, compiled from an OpenUI Lang program to Block Kit, as an intern. Fails with the
@@ -248,16 +252,39 @@ export class Slack extends Context.Service<
 						Effect.orElseSucceed(() => false),
 					),
 				userName,
-				upload: (channel, threadTs, filename, data, comment) =>
-					call("files.uploadV2", () =>
-						web.filesUploadV2({
-							channel_id: channel,
-							thread_ts: threadTs,
-							file: Buffer.from(data),
-							filename,
-							initial_comment: comment,
-						}),
-					).pipe(Effect.asVoid),
+				upload: (channel, threadTs, filename, data, comment, persona) =>
+					!/\.(png|jpe?g|gif|webp)$/i.test(filename)
+						? call("files.uploadV2", () =>
+								web.filesUploadV2({
+									channel_id: channel,
+									thread_ts: threadTs,
+									file: Buffer.from(data),
+									filename,
+									// Not the badge: Slack links its "#4821" to a channel.
+									initial_comment: `${persona.name}: ${comment}`,
+								}),
+							).pipe(Effect.asVoid)
+						: call("files.uploadV2", () => web.filesUploadV2({ file: Buffer.from(data), filename })).pipe(
+								Effect.map((r) => (r.files as Array<{ files?: Array<{ id?: string }> }>)[0]?.files?.[0]?.id ?? ""),
+								Effect.flatMap((id) =>
+									call("chat.postMessage", () =>
+										web.chat.postMessage({
+											channel,
+											thread_ts: threadTs,
+											text: comment,
+											blocks: [
+												{ type: "section", text: { type: "mrkdwn", text: comment } },
+												{ type: "image", slack_file: { id }, alt_text: comment.slice(0, 1900) || filename },
+											],
+											...as(persona),
+										}),
+									).pipe(
+										// The image block can refer to the file before Slack has finished processing it.
+										Effect.retry({ times: 5, schedule: Schedule.spaced("1500 millis") }),
+									),
+								),
+								Effect.asVoid,
+							),
 				permalink: (channel, ts) =>
 					call("chat.getPermalink", () => web.chat.getPermalink({ channel, message_ts: ts })).pipe(
 						Effect.map((r) => r.permalink),

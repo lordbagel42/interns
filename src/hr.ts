@@ -394,7 +394,7 @@ export class Hr extends Context.Service<
 						),
 					recall: (question) => Effect.runPromise(memory.recall(question)),
 					share: (filename, data, comment) =>
-						Effect.runPromise(slack.upload(intern.channel, intern.threadTs, filename, data, `${badge(p)}: ${comment}`)),
+						Effect.runPromise(slack.upload(intern.channel, intern.threadTs, filename, data, comment, p)),
 					handIn: (work) => Effect.runSync(Ref.set(handedIn, work)),
 					report: (issue) => Effect.runPromise(report(intern, issue, "intern")),
 					card: (program) =>
