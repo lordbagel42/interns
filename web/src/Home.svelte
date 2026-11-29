@@ -285,7 +285,7 @@ const n = (x: number) => x.toLocaleString("en-US");
 				<div class="flex min-w-0 flex-col gap-5">
 					<h2 class="text-3xl font-semibold tracking-tight sm:text-4xl">Run your own</h2>
 					<p class="max-w-[58ch] text-[17px] leading-relaxed text-muted-foreground">
-						The code is public, and you host it yourself, on your own Slack and your own accounts. Fork it, then give
+						Disposable Interns is open source, and you host it yourself, on your own Slack and your own accounts. Fork it, then give
 						your coding agent the prompt. It sets everything up with you and tells you when a step needs your hands.
 					</p>
 					<div class="mt-2 overflow-hidden rounded-xl bg-background ring-1 ring-foreground/10">

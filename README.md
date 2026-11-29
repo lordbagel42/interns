@@ -30,3 +30,7 @@ pnpm run ci          # the checks GitHub Actions runs
 ```
 
 The front desk is in `src/`, the web app (front page, Wall, transcripts) in `web/`, and what goes on each desk in `sprite/`. [AGENTS.md](AGENTS.md) has the rules for changes.
+
+## License
+
+[MIT](LICENSE).
