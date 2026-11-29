@@ -6,6 +6,7 @@ import { searchEmoji } from "./emoji.ts";
 import { type Subscription, WATCH_KINDS, type WatchKind } from "./github.ts";
 import type { Desk, TeamRequest } from "./office.ts";
 import type { Mood } from "./persona.ts";
+import { count, withSpan } from "./telemetry.ts";
 import { describeStep, type Step, statsOf } from "./timeline.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -573,6 +574,7 @@ If Slack says missing_scope, the bot lacks that permission: tell the thread whic
 		},
 	});
 
+	// Every tool call by an intern's agent loop gets a span and a count, in one place.
 	return [
 		say,
 		message,
@@ -595,5 +597,12 @@ If Slack says missing_scope, the bot lacks that permission: tell the thread whic
 		slackApi,
 		slackSearch,
 		slackFile,
-	];
+	].map((tool) => ({
+		...tool,
+		execute: ((args: unknown, api: never) =>
+			withSpan(`tool.${tool.name}`, { "tool.name": tool.name }, async () => {
+				count("tools", { tool: tool.name });
+				return (tool.execute as (a: unknown, b: never) => Promise<unknown>)(args, api);
+			})) as typeof tool.execute,
+	}));
 };
