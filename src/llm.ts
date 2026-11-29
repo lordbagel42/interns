@@ -57,7 +57,8 @@ export class Llm extends Context.Service<
 							provider: PROVIDER,
 							baseUrl: llmBase,
 							reasoning: false,
-							input: ["text"],
+							// Nexus routes image requests to a vision model (deepseek-v4p1-flash ultrafast): about 2 s a look.
+							input: ["text", "image"],
 							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 							contextWindow: 200_000,
 							maxTokens: 16_384,

@@ -1,44 +1,56 @@
-import { Effect, Option, Redacted } from "effect";
-import { askClaude } from "./claude.ts";
+import { Effect, Redacted } from "effect";
 import { AppConfig } from "./config.ts";
 import { type MessageEvent, Slack, withFiles } from "./slack.ts";
 
-/** Image types Claude reads, and the most HR describes in one message. */
+/** Image types the model reads, and the most HR describes in one message. */
 const SEEN = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const MAX_IMAGES = 4;
 const MAX_BYTES = 5_000_000;
 
-const LOOK_PROMPT = `Someone posted this image in Slack for an AI intern who cannot see images. Describe it so the intern can act on it: what it shows (a screenshot of a website, an app, a terminal, a diagram or a photo), all text in it word for word when it is short or the important parts when it is long, and any problem that it shows, such as overlapping elements, an error message or a broken layout, with where it is. Be precise and plain. Do not guess what the person wants.`;
+const LOOK_PROMPT = `Someone posted this image in Slack with the message below, for an AI intern who will do what they ask. Your note is what HR and the intern read first; the intern can open the image itself later. In at most 100 words, say what the image shows as it bears on their request: what it is (which page or part of a page, which app, a terminal, a diagram or a photo), any words in it that matter, and where in the image the thing they are asking about is. Read the message to understand what they mean, and say so when the image does not show it clearly. Be plain and precise; no advice on how to fix it.`;
 
 /**
- * HR's eyes: a message's text with its files listed, and what each image in it shows, in words from Claude. Interns'
- * own model reads only text, so without this a screenshot in a request reaches them as nothing.
+ * HR's eyes: a message's text with its files listed, and a short note on what each image in it shows, read with the
+ * message in mind. HR triages from text, so this is how it learns what a screenshot is about. It runs before HR
+ * answers, so it uses the interns' own fast model (about 2 s), not Claude (about 11 s).
  */
 export const makeEyes = Effect.gen(function* () {
 	const slack = yield* Slack;
-	const { claudeToken } = yield* AppConfig;
+	const { llmBase, llmKey, llmModel } = yield* AppConfig;
 
-	const look = (token: string, channel: string, file: NonNullable<MessageEvent["files"]>[number]) =>
+	const look = (event: MessageEvent, file: NonNullable<MessageEvent["files"]>[number]) =>
 		Effect.gen(function* () {
 			if (!file.url_private || !SEEN.includes(file.mimetype ?? "")) return undefined;
-			const bytes = yield* slack.download(file.url_private, channel);
+			const bytes = yield* slack.download(file.url_private, event.channel);
 			if (bytes.byteLength > MAX_BYTES) return undefined;
-			const answer = yield* Effect.promise(() =>
-				askClaude(token, {
-					model: "claude-sonnet-5-5",
-					system: LOOK_PROMPT,
-					content: [
-						{
-							type: "image",
-							source: { type: "base64", media_type: file.mimetype, data: Buffer.from(bytes).toString("base64") },
-						},
-						{ type: "text", text: "Describe this image." },
-					],
-					maxTokens: 1200,
-					timeoutMs: 60_000,
-				}),
-			);
-			return answer.ok && answer.text ? `[What ${file.name ?? "the image"} shows: ${answer.text.trim()}]` : undefined;
+			const note = yield* Effect.tryPromise(async (signal) => {
+				const res = await fetch(`${llmBase}/chat/completions`, {
+					method: "POST",
+					headers: { "content-type": "application/json", authorization: `Bearer ${Redacted.value(llmKey)}` },
+					signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+					body: JSON.stringify({
+						model: llmModel,
+						max_tokens: 2000,
+						messages: [
+							{ role: "system", content: LOOK_PROMPT },
+							{
+								role: "user",
+								content: [
+									{ type: "text", text: `Their message: ${event.text ?? "(no text)"}` },
+									{
+										type: "image_url",
+										image_url: { url: `data:${file.mimetype};base64,${Buffer.from(bytes).toString("base64")}` },
+									},
+								],
+							},
+						],
+					}),
+				});
+				if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+				const body = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+				return body.choices?.[0]?.message?.content?.trim();
+			});
+			return note ? `[What ${file.name ?? "the image"} shows: ${note}]` : undefined;
 		}).pipe(
 			Effect.catchCause((cause) =>
 				Effect.logWarning(`could not look at ${file.name}`, cause).pipe(Effect.as(undefined)),
@@ -49,9 +61,8 @@ export const makeEyes = Effect.gen(function* () {
 	const read = (event: MessageEvent) =>
 		Effect.gen(function* () {
 			const text = withFiles(event.text, event.files);
-			if (Option.isNone(claudeToken) || !event.files?.length) return text;
-			const token = Redacted.value(claudeToken.value);
-			const seen = yield* Effect.forEach(event.files.slice(0, MAX_IMAGES), (f) => look(token, event.channel, f), {
+			if (!event.files?.length) return text;
+			const seen = yield* Effect.forEach(event.files.slice(0, MAX_IMAGES), (f) => look(event, f), {
 				concurrency: "unbounded",
 			});
 			return [text, ...seen.filter((s) => s !== undefined)].join("\n");

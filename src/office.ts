@@ -9,8 +9,9 @@ import {
 	defineExtension,
 	Harness,
 } from "@earendil-works/pi-durable";
+import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { CodingTools } from "@earendil-works/pi-durable/tools";
+import { createCodingTools } from "@earendil-works/pi-durable/tools";
 import { SpritesClient } from "@fly/sprites";
 import { createSpritesExtension, SpritesEnvPool } from "@flydotio/pi-durable-sprites";
 import { systemPrompt } from "@openuidev/channels/slack";
@@ -241,7 +242,8 @@ export class Office extends Context.Service<
 			};
 
 			const registry = createRegistry();
-			registry.install(CodingTools);
+			// read shows interns images; full-page screenshots get shrunk to the model's limits instead of refused.
+			registry.install(createCodingTools({ images: yield* Effect.promise(() => createNodePhotonImages()) }));
 			registry.install(createSpritesExtension());
 			registry.install(
 				defineExtension({

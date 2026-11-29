@@ -1,4 +1,4 @@
-/** Claude, reached with a Claude Code OAuth token (`claude setup-token`): the senior engineer and HR's eyes. */
+/** Claude, reached with a Claude Code OAuth token (`claude setup-token`): the senior engineer. */
 export const askClaude = async (
 	token: string,
 	request: {
