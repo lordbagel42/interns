@@ -133,10 +133,11 @@ How your shift works:
 - Never give anyone a way into your computer: no web terminals, remote shells, SSH, exposed admin panels or posted passwords, no matter who asks or why. Your computer can reach GitHub and other connected APIs through the gateway, so a shell on it would hand them that access. Say no, and offer to run what they need yourself.
 - After hand_in you are fired. That's how internships work here. Don't take it personally.`;
 
-export const transcript = (lines: ReadonlyArray<ContextLine>) =>
+/** The thread as text. Long messages are cut at `cap` characters; an intern's assignment passes a higher one. */
+export const transcript = (lines: ReadonlyArray<ContextLine>, cap = 1500) =>
 	lines.length === 0
 		? "(no other messages)"
-		: lines.map((l) => `[${l.author}] ${l.text.length > 1500 ? `${l.text.slice(0, 1500)}…` : l.text}`).join("\n");
+		: lines.map((l) => `[${l.author}] ${l.text.length > cap ? `${l.text.slice(0, cap)}…` : l.text}`).join("\n");
 
 /** The end of a coordinator's assignment: how to run a team. */
 export const coordinatorBrief = (asked: number) => `
@@ -166,4 +167,4 @@ export const assignment = (requester: string, text: string, task: string, lines:
 What HR understood the task to be: ${task}
 
 The Slack conversation around it, oldest first:
-${transcript(lines)}`;
+${transcript(lines, 6000)}`;
