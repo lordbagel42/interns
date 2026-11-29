@@ -8,7 +8,6 @@
 	"workers_dev": false,
 	"routes": [{ "pattern": "intern-mail.raygen.dev", "custom_domain": true }],
 	"observability": { "enabled": true },
-	"send_email": [{ "name": "EMAIL" }],
 	"durable_objects": { "bindings": [{ "name": "POST_OFFICE", "class_name": "PostOffice" }] },
 	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["PostOffice"] }],
 	"vars": {

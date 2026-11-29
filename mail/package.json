@@ -2,7 +2,7 @@
 	"name": "intern-mail",
 	"private": true,
 	"type": "module",
-	"description": "Every intern's @interns.raygen.dev mailbox: Cloudflare Email Routing in, Email Sending out, read by desks through a Sprites connector.",
+	"description": "Every intern's @interns.raygen.dev mailbox: Cloudflare Email Routing in (receive only), read by desks through a Sprites connector.",
 	"packageManager": "pnpm@10.24.0",
 	"scripts": {
 		"check": "tsc --noEmit",

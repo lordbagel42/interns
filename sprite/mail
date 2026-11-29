@@ -9,9 +9,8 @@ const USAGE = `mail: your mailbox at name@interns.raygen.dev. Put your mailbox k
   MAIL_KEY=<key> mail read ID [--html]        one message (marks it read)
   MAIL_KEY=<key> mail attachment ID N [FILE]  save attachment N of message ID
   MAIL_KEY=<key> mail wait [SECONDS]          wait (max 90 s) for new mail, then show it
-  MAIL_KEY=<key> mail send --to ADDR --subject TEXT [--cc ADDR] [--text TEXT | --html FILE] [--reply ID]
-                                              the body comes from --text, --html or stdin; --reply ID answers a message
-  MAIL_KEY=<key> mail sent                    mail you sent`;
+
+Your mailbox only receives mail. You cannot send email.`;
 
 const die = (message) => {
 	console.error(message);
@@ -46,20 +45,14 @@ const call = async (path, init) => {
 	return res;
 };
 const show = (m) =>
-	`#${m.id} ${m.read ? " " : "*"} ${m.date.slice(0, 16).replace("T", " ")}  ${m.from}${m.to && command === "sent" ? ` -> ${m.to}` : ""}\n    ${m.subject}${m.attachments.length ? `  [${m.attachments.length} attachment(s)]` : ""}`;
-const stdin = async () => {
-	if (process.stdin.isTTY) return "";
-	let text = "";
-	for await (const chunk of process.stdin) text += chunk;
-	return text;
-};
+	`#${m.id} ${m.read ? " " : "*"} ${m.date.slice(0, 16).replace("T", " ")}  ${m.from}\n    ${m.subject}${m.attachments.length ? `  [${m.attachments.length} attachment(s)]` : ""}`;
 
 if (command === "whoami") console.log(JSON.stringify(await (await call("/")).json(), null, 2));
-else if (command === "inbox" || command === "sent") {
+else if (command === "inbox") {
 	const q = new URLSearchParams({ after: flag("after") ?? "0", limit: flag("limit") ?? "20" });
-	const mail = await (await call(`/${command}?${q}`)).json();
-	console.log(mail.length ? mail.map(show).join("\n") : command === "inbox" ? "No mail." : "You sent nothing.");
-	if (command === "inbox" && mail.length) console.log("\n* = unread. Read one with: mail read ID");
+	const mail = await (await call(`/inbox?${q}`)).json();
+	console.log(mail.length ? mail.map(show).join("\n") : "No mail.");
+	if (mail.length) console.log("\n* = unread. Read one with: mail read ID");
 } else if (command === "read") {
 	const id = rest[0] ?? die("Usage: mail read ID");
 	const m = await (await call(`/messages/${id}${has("html") ? "?html" : ""}`)).json();
@@ -90,20 +83,4 @@ else if (command === "inbox" || command === "sent") {
 		}
 		await new Promise((r) => setTimeout(r, 4000));
 	}
-} else if (command === "send") {
-	const html = flag("html");
-	const reply = flag("reply");
-	const body = {
-		to: flag("to"),
-		cc: flag("cc"),
-		subject: flag("subject"),
-		reply_to_id: reply ? Number(reply) : undefined,
-		text: flag("text"),
-	};
-	if (html !== undefined) body.html = (await import("node:fs")).readFileSync(html, "utf8");
-	if (!body.text && !body.html) body.text = await stdin();
-	const res = await (
-		await call("/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
-	).json();
-	console.log(`Sent #${res.id} to ${res.to.join(", ")}: ${res.subject}`);
 } else die(USAGE);

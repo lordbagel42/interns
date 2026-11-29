@@ -5,12 +5,12 @@ import PostalMime from "postal-mime";
  * The interns' post office. Every intern gets name@interns.raygen.dev:
  * - Mail in: the front desk opens a mailbox at hire, which adds an Email Routing rule for that address (a subdomain
  *   has no catch-all), and the email handler stores what arrives and tells the front desk.
- * - Mail out and reading: desks call /m/<key>/… through a Sprites Custom API connector, which adds GATEWAY_TOKEN.
+ * - Reading: desks call /m/<key>/… through a Sprites Custom API connector, which adds GATEWAY_TOKEN. Mailboxes only
+ *   receive: Cloudflare's plan here sends only to verified addresses, so interns do not send mail.
  *   The key is name.signature (an HMAC of the name with MAIL_SECRET, which only the front desk and this Worker know),
  *   so teammates who share a desk still each read only their own mailbox.
  */
 interface Env {
-	EMAIL: SendEmail;
 	POST_OFFICE: DurableObjectNamespace<PostOffice>;
 	DOMAIN: string;
 	ZONE_ID: string;
@@ -39,8 +39,6 @@ type Message = {
 	read: number;
 };
 
-/** Mail each intern may send in a day, so one intern cannot hurt the domain's sending reputation. */
-const SENDS_PER_DAY = 25;
 /** Email Routing allows 200 rules a domain; past this, the oldest mailboxes lose their rule (and stop getting mail). */
 const MAX_RULES = 180;
 /** Attachments bigger than this are listed but not kept (a Durable Object row holds at most 2 MB). */
@@ -112,12 +110,11 @@ export class PostOffice extends DurableObject<Env> {
 		return row.id;
 	}
 
-	list(local: string, direction: "in" | "out", after: number, limit: number) {
+	list(local: string, after: number, limit: number) {
 		return this.sql
 			.exec<Pick<Message, "id" | "from_addr" | "from_name" | "to_addr" | "subject" | "at" | "read" | "attachments">>(
-				"SELECT id, from_addr, from_name, to_addr, subject, at, read, attachments FROM messages WHERE mailbox = ? AND direction = ? AND id > ? ORDER BY id DESC LIMIT ?",
+				"SELECT id, from_addr, from_name, to_addr, subject, at, read, attachments FROM messages WHERE mailbox = ? AND direction = 'in' AND id > ? ORDER BY id DESC LIMIT ?",
 				local,
-				direction,
 				after,
 				limit,
 			)
@@ -137,16 +134,6 @@ export class PostOffice extends DurableObject<Env> {
 				.exec<{ content: ArrayBuffer }>("SELECT content FROM attachments WHERE message = ? AND n = ?", id, n)
 				.toArray()[0]?.content ?? null
 		);
-	}
-
-	sentSince(local: string, since: number): number {
-		return this.sql
-			.exec<{ n: number }>(
-				"SELECT count(*) AS n FROM messages WHERE mailbox = ? AND direction = 'out' AND at > ?",
-				local,
-				since,
-			)
-			.one().n;
 	}
 }
 
@@ -235,9 +222,8 @@ const desk = async (req: Request, env: Env, url: URL) => {
 	const after = Number(url.searchParams.get("after") ?? 0) || 0;
 
 	if (req.method === "GET" && route === "")
-		return json({ address, name: box.name, receiving: box.rule_id !== null, sends_per_day: SENDS_PER_DAY });
-	if (req.method === "GET" && (route === "inbox" || route === "sent"))
-		return json((await po.list(local, route === "inbox" ? "in" : "out", after, limit)).map(summary));
+		return json({ address, name: box.name, receiving: box.rule_id !== null, sending: false });
+	if (req.method === "GET" && route === "inbox") return json((await po.list(local, after, limit)).map(summary));
 	const read = /^messages\/(\d+)(?:\/attachments\/(\d+))?$/.exec(route);
 	if (req.method === "GET" && read) {
 		const id = Number(read[1]);
@@ -256,10 +242,9 @@ const desk = async (req: Request, env: Env, url: URL) => {
 			message_id: m.message_id,
 		});
 	}
-	if (req.method === "POST" && route === "send") return send(req, env, box, address);
 	return fail(
 		404,
-		"Routes: GET / | GET inbox | GET sent | GET messages/<id> | GET messages/<id>/attachments/<n> | POST send",
+		"Routes: GET / | GET inbox | GET messages/<id> | GET messages/<id>/attachments/<n>. Mailboxes only receive.",
 	);
 };
 
@@ -274,64 +259,6 @@ const summary = (
 	read: m.read === 1,
 	attachments: (JSON.parse(m.attachments) as Array<Attachment>).map((a, n) => ({ n, ...a })),
 });
-
-const send = async (req: Request, env: Env, box: Mailbox, address: string) => {
-	const po = office(env);
-	const body = (await req.json().catch(() => null)) as {
-		to?: string | Array<string>;
-		cc?: string | Array<string>;
-		subject?: string;
-		text?: string;
-		html?: string;
-		reply_to_id?: number;
-	} | null;
-	if (!body) return fail(400, "Send JSON: {to, subject, text, html?, cc?, reply_to_id?}.");
-	if ((await po.sentSince(box.local, Date.now() - 86_400_000)) >= SENDS_PER_DAY)
-		return fail(429, `You sent ${SENDS_PER_DAY} emails in the last day. That is the limit.`);
-	const original = body.reply_to_id ? await po.message(box.local, body.reply_to_id, false) : null;
-	if (body.reply_to_id && !original) return fail(404, "reply_to_id is not a message in your mailbox.");
-	const list = (v?: string | Array<string>) =>
-		(v === undefined ? [] : Array.isArray(v) ? v : v.split(",")).map((s) => s.trim()).filter(Boolean);
-	const to = list(body.to ?? original?.from_addr);
-	const cc = list(body.cc);
-	if (to.length === 0) return fail(400, "Give at least one address in to.");
-	if (to.length + cc.length > 10) return fail(400, "Send to at most 10 addresses at once.");
-	const subject =
-		body.subject ?? (original ? (/^re:/i.test(original.subject) ? original.subject : `Re: ${original.subject}`) : "");
-	if (!subject || !(body.text || body.html)) return fail(400, "Give a subject and a text (or html) body.");
-	const references = original ? `${original.references_ids} ${original.message_id}`.trim() : "";
-	try {
-		const sent = await env.EMAIL.send({
-			to,
-			...(cc.length ? { cc } : {}),
-			from: { email: address, name: `${box.name} (Hack Club intern)` },
-			subject,
-			...(body.text ? { text: body.text } : { text: toText(body.html ?? "") }),
-			...(body.html ? { html: body.html } : {}),
-			...(original?.message_id ? { headers: { "In-Reply-To": original.message_id, References: references } } : {}),
-		});
-		const id = await po.store(
-			{
-				mailbox: box.local,
-				direction: "out",
-				from_addr: address,
-				from_name: box.name,
-				to_addr: [...to, ...cc].join(", "),
-				subject,
-				text: body.text ?? toText(body.html ?? ""),
-				html: body.html ?? "",
-				message_id: sent.messageId ?? "",
-				references_ids: references,
-				attachments: "[]",
-				at: Date.now(),
-			},
-			[],
-		);
-		return json({ sent: true, id, to, subject });
-	} catch (e) {
-		return fail(502, `Cloudflare did not send it: ${e instanceof Error ? e.message : String(e)}`);
-	}
-};
 
 export default {
 	async fetch(req, env) {
