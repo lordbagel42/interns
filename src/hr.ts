@@ -314,8 +314,11 @@ export class Hr extends Context.Service<
 				const letGoBecause = laidOff.get(intern.number);
 				const layoff = laidOff.delete(intern.number);
 				const mood: Mood = work?.mood ?? (outcome.ok || layoff ? "fine" : "failed");
+				// A hand-in that leaves "result" empty because the intern already answered says nothing new; an empty
+				// string is not a result, so it must not shadow the fallbacks below.
+				const handed = work?.result.trim() ? work.result : undefined;
 				const result =
-					work?.result ??
+					handed ??
 					(layoff ? "i got let go before i could finish. sorry." : undefined) ??
 					outcome.lastAnswer ??
 					(outcome.reason ? `i couldn't finish (${outcome.reason}). sorry.` : "i handed in nothing. sorry.");
@@ -404,13 +407,10 @@ export class Hr extends Context.Service<
 				// Each run gets its own plan block, posted where the conversation is, showing that run's steps.
 				let board = yield* newBoard;
 				let boardSince = 0;
-				// When the intern last posted in the thread, so a follow-up's hand-in doesn't repeat what it just said.
-				let lastSpoke = 0;
 				// Everything the intern said in the thread this shift, by `say` or as plain text, so its result isn't posted twice.
 				const relayedText = new Set<string>();
 				const post = (text: string) =>
 					Effect.sync(() => {
-						lastSpoke = Date.now();
 						relayedText.add(text);
 					}).pipe(
 						Effect.andThen(slack.post(intern.channel, intern.threadTs, text, p)),
@@ -586,15 +586,12 @@ export class Hr extends Context.Service<
 							(s) => s.kind === "tool" && s.name === "hand_in",
 						)?.at ?? start) < start;
 					const followUp = next !== undefined && next !== input;
-					// A follow-up answered in the thread already; its hand-in is just a summary of that.
-					if (
-						!lingeredBefore &&
-						work.result.trim() &&
-						!relayedText.has(work.result) &&
-						(!followUp || lastSpoke < runStart)
-					) {
-						yield* slack.post(intern.channel, intern.threadTs, work.result, p).pipe(Effect.ignore);
-						yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, work.result);
+					// An empty result means the intern answered in the thread, so its last answer stands in for it. Either is
+					// posted unless the intern already said it word for word; a "say" status line doesn't swallow a hand-in.
+					const answer = work.result.trim() ? work.result : outcome.lastAnswer;
+					if (!lingeredBefore && answer?.trim() && !relayedText.has(answer) && !relayedText.has(answer.trim())) {
+						yield* slack.post(intern.channel, intern.threadTs, answer, p).pipe(Effect.ignore);
+						yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, answer);
 					}
 					resultPosted = true;
 					const mailbox = yield* Queue.unbounded<string>();
