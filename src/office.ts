@@ -99,7 +99,8 @@ export type HandIn = {
 	readonly jobTitle: string;
 };
 
-export type Issue = { readonly title: string; readonly details: string };
+/** `followUpTo` names an earlier report this one adds to or corrects. */
+export type Issue = { readonly title: string; readonly details: string; readonly followUpTo?: string | undefined };
 
 /** What a running intern's tools report to HR. Lives in memory: a restart loses it, and HR falls back to the transcript. */
 export type Desk = {

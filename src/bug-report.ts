@@ -44,6 +44,7 @@ export const makeReporter = (watchUrl: (intern: Intern) => string, stints: Reado
 					id,
 					source,
 					instructions,
+					followUpTo: issue.followUpTo?.match(/^intern-(?:bug|exit)-[0-9a-f]{8}$/) ? issue.followUpTo : undefined,
 					title: issue.title.slice(0, 200),
 					details: issue.details.slice(-12_000),
 					slackThread: yield* slack.permalink(about.channel, about.threadTs),

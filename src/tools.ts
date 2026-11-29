@@ -165,11 +165,17 @@ export const internTools = (office: {
 				description:
 					"What you were doing, what you expected, what happened instead, the exact commands and error output, and what you already tried.",
 			}),
+			followUpTo: opt(
+				str({
+					description:
+						"To add to or correct a report you already sent, its ID (e.g. intern-bug-969348dc). Say in details what changed; the earlier report stays as it was.",
+				}),
+			),
 		}),
 		execute: async (args, api) => {
 			const id = await desks
 				.get(api.conversationId)
-				?.report({ title: args.title, details: args.details })
+				?.report({ title: args.title, details: args.details, followUpTo: args.followUpTo })
 				.catch(() => undefined);
 			return {
 				output: [
