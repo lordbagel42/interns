@@ -38,7 +38,7 @@ import { planBlocks, watchLink } from "./progress.ts";
 import { type ContextLine, type MessageEvent, Slack } from "./slack.ts";
 import { toolTitle } from "./timeline.ts";
 
-/** raygen's Slack user ID: their BUGREPORT in an intern's thread files a bug report. */
+/** raygen's Slack user ID: their BUGREPORT anywhere HR can see files a bug report. */
 const MAINTAINER = "U08R4KDL6UF";
 /** BUGREPORT works for raygen plus anyone in BUGREPORT_USERS; "maintainer" below means either. */
 const canBugreport = (user: string, extra: ReadonlyArray<string>) => user === MAINTAINER || extra.includes(user);
@@ -147,7 +147,12 @@ export class Hr extends Context.Service<
 		/** Handles one Slack message event. Returns at once; the work runs in the background. */
 		handle(event: MessageEvent): Effect.Effect<void>;
 		/** A "Let go" button click from a waitlist message. Returns at once. */
-		letGo(click: { nonce: string; number: number; userId: string }): Effect.Effect<void>;
+		letGo(click: {
+			nonce: string;
+			number: number;
+			userId: string;
+			responseUrl: string | undefined;
+		}): Effect.Effect<void>;
 		/** Interns marked working when the process stopped lost their desk; let them go. */
 		readonly recover: Effect.Effect<void>;
 		/** When a working intern's current stint began. */
@@ -360,31 +365,41 @@ export class Hr extends Context.Service<
 			 * Sends a bug report about an intern's shift with its Sprite's health to the maintainers: the intern's own, or
 			 * raygen's BUGREPORT, whose `instructions` are raygen's words for the maintainers.
 			 */
-			const report = (intern: Intern, issue: Issue, source: "intern" | "bugreport", instructions?: string) =>
+			const report = (
+				about: Intern | { readonly channel: string; readonly threadTs: string },
+				issue: Issue,
+				source: "intern" | "bugreport",
+				instructions?: string,
+			) =>
 				Effect.gen(function* () {
 					if (Option.isNone(feedbackUrl)) return undefined;
 					const id = `intern-bug-${randomUUID().slice(0, 8)}`;
-					const diagnostics = yield* office.diagnose(intern.sprite).pipe(
-						Effect.timeout("20 seconds"),
-						Effect.orElseSucceed(() => "(the Sprite did not answer)"),
-					);
+					const intern = "number" in about ? about : undefined;
+					const diagnostics = intern
+						? yield* office.diagnose(intern.sprite).pipe(
+								Effect.timeout("20 seconds"),
+								Effect.orElseSucceed(() => "(the Sprite did not answer)"),
+							)
+						: undefined;
 					const body = {
 						id,
 						source,
 						instructions,
 						title: issue.title.slice(0, 200),
 						details: issue.details.slice(-8000),
-						intern: badge(personaOf(intern)),
-						sprite: intern.sprite,
-						conversationId: intern.conversationId,
-						requester: intern.requester,
-						slackThread: yield* slack.permalink(intern.channel, intern.threadTs),
-						transcript: watchUrl(intern),
-						status: intern.status,
-						minutesIntoShift: stints.has(intern.number)
-							? Math.round((Date.now() - (stints.get(intern.number) as number)) / 60_000)
-							: null,
-						diagnostics,
+						slackThread: yield* slack.permalink(about.channel, about.threadTs),
+						...(intern && {
+							intern: badge(personaOf(intern)),
+							sprite: intern.sprite,
+							conversationId: intern.conversationId,
+							requester: intern.requester,
+							transcript: watchUrl(intern),
+							status: intern.status,
+							minutesIntoShift: stints.has(intern.number)
+								? Math.round((Date.now() - (stints.get(intern.number) as number)) / 60_000)
+								: null,
+							diagnostics,
+						}),
 					};
 					yield* Effect.tryPromise(async (signal) => {
 						const res = await fetch(Redacted.value(feedbackUrl.value), {
@@ -395,7 +410,7 @@ export class Hr extends Context.Service<
 						});
 						if (!res.ok) throw new Error(`HTTP ${res.status}`);
 					});
-					yield* Effect.logInfo(`${body.intern} reported ${id}: ${body.title}`);
+					yield* Effect.logInfo(`${intern ? badge(personaOf(intern)) : "a maintainer"} reported ${id}: ${body.title}`);
 					return id;
 				}).pipe(
 					Effect.tapCause((cause) => Effect.logError("sending a bug report failed", cause)),
@@ -641,6 +656,13 @@ export class Hr extends Context.Service<
 			 */
 			const waitlist = Effect.fn("Hr.waitlist")(function* (channel: string, threadTs: string, userId: string) {
 				if ((yield* Ref.get(onShift)) < maxInterns) return Effect.void;
+				// An intern who handed in and is only sticking around gives up their desk before anyone has to wait.
+				const [idle] = lingering.keys();
+				const done = idle === undefined ? Option.none() : yield* interns.byNumber(idle);
+				if (Option.isSome(done)) {
+					yield* dismiss(done.value, "to make room for another intern");
+					return Effect.void;
+				}
 				const working = yield* interns.working;
 				const nonce = randomUUID();
 				const rows = yield* Effect.forEach(working, (i) =>
@@ -841,30 +863,36 @@ export class Hr extends Context.Service<
 				const user = event.user as string;
 				const threadTs = event.thread_ts ?? event.ts;
 
+				// A maintainer's BUGREPORT anywhere HR can see it is a bug report about Intern HR itself, not a message to anyone.
+				if (canBugreport(user, bugreportUsers) && /\bBUGREPORT\b/.test(text)) {
+					if (!(yield* slack.confirm(event))) return;
+					const current = event.thread_ts ? yield* interns.byThread(event.channel, event.thread_ts) : Option.none();
+					const lines = yield* slack.context(event.channel, event.thread_ts);
+					// Everything after the keyword is the reporter's instructions for whoever fixes it.
+					const note = text.replace(/\bBUGREPORT\b:?/g, "").trim();
+					const who = yield* slack.userName(user);
+					const id = yield* report(
+						Option.getOrElse(current, () => ({ channel: event.channel, threadTs })),
+						{
+							title: `BUGREPORT from ${who}${note ? `: ${note.split("\n")[0]?.slice(0, 150)}` : ""}`,
+							details: `The Slack ${event.thread_ts ? "thread" : "channel"}, oldest first:\n${transcript(lines.slice(-40))}`,
+						},
+						"bugreport",
+						note.slice(0, 4000) || undefined,
+					);
+					yield* slack.react(event.channel, event.ts, id ? "bug" : "x");
+					if (!id)
+						yield* slack
+							.post(event.channel, threadTs, "Couldn't send that bug report; the front desk's logs say why.")
+							.pipe(Effect.ignore);
+					return;
+				}
+
 				// A reply in a working intern's thread usually goes to that intern; triage skips chatter and spots new requests.
 				let confirmed = false;
 				let newRequest = false;
 				if (event.thread_ts) {
 					const current = yield* interns.byThread(event.channel, event.thread_ts);
-					// A maintainer's BUGREPORT in an intern's thread is a bug report about Intern HR itself, not a message to the intern.
-					if (Option.isSome(current) && canBugreport(user, bugreportUsers) && /\bBUGREPORT\b/.test(text)) {
-						if (!(yield* slack.confirm(event))) return;
-						const lines = yield* slack.context(event.channel, event.thread_ts);
-						// Everything after the keyword is the reporter's instructions for whoever fixes it.
-						const note = text.replace(/\bBUGREPORT\b:?/g, "").trim();
-						const who = yield* slack.userName(user);
-						const id = yield* report(
-							current.value,
-							{
-								title: `BUGREPORT from ${who}${note ? `: ${note.split("\n")[0]?.slice(0, 150)}` : ""}`,
-								details: `The intern's Slack thread, oldest first:\n${transcript(lines.slice(-40))}`,
-							},
-							"bugreport",
-							note.slice(0, 4000) || undefined,
-						);
-						yield* slack.react(event.channel, event.ts, id ? "bug" : "x");
-						return;
-					}
 					if (Option.isSome(current) && current.value.status === "working") {
 						const intern = current.value;
 						if (!(yield* slack.confirm(event))) return;
@@ -1009,13 +1037,33 @@ export class Hr extends Context.Service<
 						Effect.asVoid,
 					);
 				},
-				letGo: ({ nonce, number, userId }) =>
+				letGo: ({ nonce, number, userId, responseUrl }) =>
 					Effect.gen(function* () {
+						// A click that does nothing says why, privately to whoever clicked.
+						const refuse = (text: string) =>
+							Effect.gen(function* () {
+								yield* Effect.logInfo(`let go of #${number} by ${userId} refused: ${text}`);
+								// Clicks aren't signed, so only ever answer to Slack itself.
+								if (!responseUrl?.startsWith("https://hooks.slack.com/")) return;
+								yield* Effect.tryPromise(() =>
+									fetch(responseUrl, {
+										method: "POST",
+										headers: { "content-type": "application/json" },
+										body: JSON.stringify({ response_type: "ephemeral", replace_original: false, text }),
+									}),
+								).pipe(Effect.ignore);
+							});
 						const offer = waiting.get(nonce);
+						if (!offer)
+							return yield* refuse(
+								"This offer has expired: a desk already opened up, or HR restarted since. If you're still waiting for an intern, ask again.",
+							);
 						// Only the person waiting can trade someone else's intern for a desk.
-						if (!offer || offer.userId !== userId) return;
+						if (offer.userId !== userId)
+							return yield* refuse(`Only <@${offer.userId}>, who's waiting for a desk, can let an intern go here.`);
 						const intern = yield* interns.byNumber(number);
-						if (Option.isNone(intern) || intern.value.status !== "working") return;
+						if (Option.isNone(intern) || intern.value.status !== "working")
+							return yield* refuse("That intern has already left; a desk should open up for you shortly.");
 						waiting.delete(nonce);
 						const who = badge(personaOf(intern.value));
 						yield* slack.update(offer.channel, offer.ts, `<@${userId}> let ${who} go to make room. Onboarding now.`);

@@ -40,6 +40,7 @@ const Interaction = Schema.Struct({
 	type: Schema.Literals(["block_actions", "view_submission"]),
 	api_app_id: Schema.String,
 	user: Schema.Struct({ id: Schema.String }),
+	response_url: Schema.optional(Schema.String),
 	actions: Schema.optional(
 		Schema.Array(Schema.Struct({ action_id: Schema.String, value: Schema.optional(Schema.String) })),
 	),
@@ -63,7 +64,13 @@ const slackInteractivity = HttpRouter.add(
 		if (interaction.api_app_id !== slackAppId) return HttpServerResponse.empty({ status: 403 });
 		const letGo = interaction.actions?.find((a) => a.action_id === "let_go");
 		const [nonce, number] = (letGo?.value ?? "").split(":");
-		if (letGo && nonce && number) yield* hr.letGo({ nonce, number: Number(number), userId: interaction.user.id });
+		if (letGo && nonce && number)
+			yield* hr.letGo({
+				nonce,
+				number: Number(number),
+				userId: interaction.user.id,
+				responseUrl: interaction.response_url,
+			});
 		else yield* slack.interact(payload).pipe(Effect.forkDetach());
 		return HttpServerResponse.empty();
 	}).pipe(
