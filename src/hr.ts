@@ -191,7 +191,7 @@ export class Hr extends Context.Service<
 	static readonly layer = Layer.effect(
 		Hr,
 		Effect.gen(function* () {
-			const { maxInterns, publicUrl, feedbackUrl, bugreportUsers, hireUsers, dataDir } = yield* AppConfig;
+			const { maxInterns, publicUrl, feedbackUrl, bugreportUsers, hireUsers, channels, dataDir } = yield* AppConfig;
 			/** Teams' channels and task lists, on the front desk's volume. Interns reach it only through their tools. */
 			const teamBoard = openBoard({ backend: local({ dir: `${dataDir}/board` }) });
 			const watchUrl = (i: Intern) => `${publicUrl}/interns/${i.viewKey}`;
@@ -1137,7 +1137,11 @@ export class Hr extends Context.Service<
 					if (!canHire(user, hireUsers)) {
 						yield* Effect.logInfo(`refused a rehire by ${user}: not on HIRE_USERS`);
 						yield* slack
-							.post(event.channel, threadTs, "Only people on the hire list can start an intern. Ask raygen to add you.")
+							.post(
+								event.channel,
+								threadTs,
+								"Only people on the hire list can start an intern. Ask raygen or niko to add you.",
+							)
 							.pipe(Effect.ignore);
 						return;
 					}
@@ -1227,6 +1231,8 @@ export class Hr extends Context.Service<
 					if (!event.user || event.bot_id || (event.subtype && event.subtype !== "thread_broadcast"))
 						return Effect.void;
 					if (event.user === slack.botUserId) return Effect.void;
+					// HR only works in the whitelisted channels; everywhere else, DMs included, it stays silent.
+					if (channels.length > 0 && !channels.includes(event.channel)) return Effect.void;
 					return interns.claimEvent(`${event.channel}:${event.ts}`).pipe(
 						Effect.flatMap((fresh) => (fresh ? route(event) : Effect.void)),
 						Effect.catchCause((cause) => Effect.logError("handling a Slack message failed", cause)),

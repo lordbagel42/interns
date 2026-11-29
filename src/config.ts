@@ -2,11 +2,19 @@ import { mkdirSync } from "node:fs";
 import { Config, Context, Effect, Layer, Option, type Redacted } from "effect";
 
 /**
- * Who may hire or rehire an intern when HIRE_USERS is not set: raygen, niko and Parker Rupe.
- * raygen's ID is the raygen ID that MAINTAINER in hr.ts also uses.
- * niko gave the other two IDs in the Slack thread. They are in the order niko wrote them.
+ * Who may hire or rehire an intern when HIRE_USERS is not set: raygen (U08R4KDL6UF, the MAINTAINER in hr.ts) and
+ * niko (U08SF8MVC82).
  */
-const HIRE_USERS_DEFAULT = "U08R4KDL6UF,U08SF8MVC82,U08SPJPNKDZ";
+const HIRE_USERS_DEFAULT = "U08R4KDL6UF,U08SF8MVC82";
+
+/** The only Slack channels HR listens in when CHANNELS is not set: #hedge-fund-pancakes. */
+const CHANNELS_DEFAULT = "C09Q61K1R1B";
+
+const idList = (ids: string) =>
+	ids
+		.split(",")
+		.map((id) => id.trim())
+		.filter((id) => id !== "");
 
 /** Everything the front desk reads from its environment. */
 export class AppConfig extends Context.Service<
@@ -33,6 +41,8 @@ export class AppConfig extends Context.Service<
 		readonly bugreportUsers: ReadonlyArray<string>;
 		/** Extra Slack user IDs, besides raygen, allowed to hire or rehire an intern. Empty means anyone can hire. */
 		readonly hireUsers: ReadonlyArray<string>;
+		/** Slack channel IDs HR listens in; messages anywhere else, DMs included, are ignored. Empty means everywhere. */
+		readonly channels: ReadonlyArray<string>;
 		/** Honcho, where HR remembers people and past internships; memory is off without a key. */
 		readonly honcho: Option.Option<{
 			readonly key: Redacted.Redacted;
@@ -62,25 +72,9 @@ export const AppConfigLive = Layer.effect(
 			// Matches the Sprites Free plan's 3 Sprites, so working interns alone never fill every desk.
 			maxInterns: yield* Config.Int("MAX_INTERNS").pipe(Config.withDefault(3)),
 			feedbackUrl: yield* Config.option(Config.Redacted("INTERN_FEEDBACK_URL")),
-			hireUsers: yield* Config.String("HIRE_USERS").pipe(
-				// raygen, niko and Parker Rupe, when HIRE_USERS says nothing else. See HIRE_USERS_DEFAULT.
-				Config.withDefault(HIRE_USERS_DEFAULT),
-				Config.map((ids) =>
-					ids
-						.split(",")
-						.map((id) => id.trim())
-						.filter((id) => id !== ""),
-				),
-			),
-			bugreportUsers: yield* Config.String("BUGREPORT_USERS").pipe(
-				Config.withDefault(""),
-				Config.map((ids) =>
-					ids
-						.split(",")
-						.map((id) => id.trim())
-						.filter((id) => id !== ""),
-				),
-			),
+			hireUsers: yield* Config.String("HIRE_USERS").pipe(Config.withDefault(HIRE_USERS_DEFAULT), Config.map(idList)),
+			channels: yield* Config.String("CHANNELS").pipe(Config.withDefault(CHANNELS_DEFAULT), Config.map(idList)),
+			bugreportUsers: yield* Config.String("BUGREPORT_USERS").pipe(Config.withDefault(""), Config.map(idList)),
 			honcho: Option.map(yield* Config.option(Config.Redacted("HONCHO_API_KEY")), (key) => ({
 				key,
 				workspace: "hack-club-interns",
