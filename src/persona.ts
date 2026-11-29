@@ -202,8 +202,29 @@ export const inventedPersona = (
 };
 
 /** The intern's face: their Slack avatar, their badge photo and their picture on the Wall. The same intern always gets the same one. */
-export const portrait = (p: Pick<Persona, "name" | "number">) =>
-	`https://api.dicebear.com/9.x/notionists/png?seed=${encodeURIComponent(`${p.name}-${p.number}`)}&backgroundColor=b6e3f4,c0aede,d1d4f9,ffd5dc,ffdfbf`;
+/** DiceBear styles that look nothing alike, so a thread full of interns is easy to tell apart. */
+const PORTRAIT_STYLES = [
+	"fun-emoji",
+	"bottts",
+	"big-ears",
+	"big-smile",
+	"croodles",
+	"thumbs",
+	"pixel-art",
+	"open-peeps",
+	"avataaars",
+	"adventurer",
+	"micah",
+];
+
+/** Each intern's face: a style and a loud gradient picked by their name and number, so it never changes. */
+export const portrait = (p: Pick<Persona, "name" | "number">) => {
+	const seed = `${p.name}-${p.number}`;
+	let h = 0;
+	for (const c of seed) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+	const style = PORTRAIT_STYLES[h % PORTRAIT_STYLES.length];
+	return `https://api.dicebear.com/9.x/${style}/png?seed=${encodeURIComponent(seed)}&backgroundType=gradientLinear&backgroundColor=ff6b6b,feca57,48dbfb,1dd1a1,ff9ff3,5f27cd,ff9f43,00d2d3,f368e0,54a0ff`;
+};
 
 export const badge = (p: Persona) => `${p.name} (Intern #${p.number.toLocaleString("en-US")})`;
 
