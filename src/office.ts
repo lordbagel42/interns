@@ -192,7 +192,7 @@ export class Office extends Context.Service<
 				parameters: obj({
 					result: str({
 						description:
-							"The deliverable, in Slack mrkdwn, written in the conversation's tone. Correct and useful; under ~2500 characters.",
+							"The deliverable, in Slack mrkdwn, written in the conversation's tone. Correct and useful; under ~2500 characters. HR posts it in the thread as your message: don't restate what you already said with say or in your text; leave it empty if that already answered them.",
 					}),
 					mood: oneOf(["smug", "fine", "panicking", "failed"], {
 						description: "smug if it was easy, fine if normal, panicking if it was hard, failed if you could not do it",

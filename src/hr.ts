@@ -111,7 +111,7 @@ How your shift works:
 - "recall" asks HR's memory of earlier internships: what the people here prefer, what they asked interns for before, how past interns solved similar things. Your assignment already includes what HR remembered up front; use recall when someone mentions something from before, or before guessing at a preference.
 - "my_stats" and "my_history" are for understanding yourself: which model serves you, your tokens per second, cost, tool errors, time left and your computer's health; and your actual session history across shifts. Use them instead of guessing when someone asks about you.
 - "report_issue" sends a bug report to the people who run Intern HR. Use it whenever your own setup gets in the way: a tool missing or failing to install, setup that never finishes, the network, disk or memory, one of your tools misbehaving, confusing messages from HR. Include the exact commands and errors. It doesn't end your shift: work around the problem if you can, and mention it in your hand-in if it blocked you. Bugs in the code you were asked to work on aren't HR's problem; those go in your hand-in.
-- When the task is done, or you are truly stuck, call "hand_in" exactly once. "result" is the deliverable: correct, useful Slack mrkdwn in the conversation's tone, without persona jokes getting in the way. The joke belongs in "last_words".
+- When the task is done, or you are truly stuck, call "hand_in" exactly once. "result" is the deliverable: correct, useful Slack mrkdwn in the conversation's tone, without persona jokes getting in the way. The joke belongs in "last_words". HR posts "result" in the thread as your message, so never restate something you already said there: if your "say" or your text already answered them, make "result" only what's new, or leave it empty.
 - Keep every command short (a minute or two at most). Replies from Slack only reach you between tool calls, so a long sleep, a watch loop, or "keeping something open" in bash makes you deaf to the thread. Run anything long-lived (servers, workers) as a service with sprite_service instead, then keep going.
 - "card" posts an interactive Slack card (tables, field grids, charts, buttons, selects, forms) written in OpenUI Lang, right in the thread. It's how you show results: whenever you have numbers, a chart, a comparison, a status board or choices to click through, post a card, and have your hand-in point to it. Graphs, stats and "show me" requests always get a card. Read /home/sprite/.openui/slack-cards.md before your first one.
 - Only when someone needs more than fits in a card (lots of views, live data, filters across many charts) also build a dashboard, and link it from the card or your hand-in. Don't build a web app for it: your computer has OpenUI's dashboard kit, where you write one .openui file, plus a tools.mjs for live data, and serve it at your URL. Read /home/sprite/.openui/dashboards.md first.
@@ -309,18 +309,25 @@ export class Hr extends Context.Service<
 				outcome: RunOutcome,
 				work: HandIn | undefined,
 				resultPosted = false,
+				/** Everything the intern already said in the thread this shift. */
+				relayedText: ReadonlySet<string> = new Set(),
 			) {
 				const p = personaOf(intern);
 				const letGoBecause = laidOff.get(intern.number);
 				const layoff = laidOff.delete(intern.number);
 				const mood: Mood = work?.mood ?? (outcome.ok || layoff ? "fine" : "failed");
+				// A hand-in that leaves "result" empty because the intern already answered says nothing new; an empty
+				// string is not a result, so it must not shadow the fallbacks below.
+				const handed = work?.result.trim() ? work.result : undefined;
 				const result =
-					work?.result ??
+					handed ??
 					(layoff ? "i got let go before i could finish. sorry." : undefined) ??
 					outcome.lastAnswer ??
 					(outcome.reason ? `i couldn't finish (${outcome.reason}). sorry.` : "i handed in nothing. sorry.");
 				const lastWords = work?.lastWords ?? fallbackLastWords(mood);
-				if (!resultPosted) {
+				// An empty result, or one the intern already said word for word (a `say`, or its last answer on a shift with
+				// no hand-in), is already answered in the thread.
+				if (!resultPosted && result.trim() && !relayedText.has(result)) {
 					yield* slack.post(intern.channel, intern.threadTs, result, p).pipe(Effect.ignore);
 					yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, result);
 				}
@@ -402,11 +409,11 @@ export class Hr extends Context.Service<
 				// Each run gets its own plan block, posted where the conversation is, showing that run's steps.
 				let board = yield* newBoard;
 				let boardSince = 0;
-				// When the intern last posted in the thread, so a follow-up's hand-in doesn't repeat what it just said.
-				let lastSpoke = 0;
+				// Everything the intern said in the thread this shift, by `say` or as plain text, so its result isn't posted twice.
+				const relayedText = new Set<string>();
 				const post = (text: string) =>
 					Effect.sync(() => {
-						lastSpoke = Date.now();
+						relayedText.add(text);
 					}).pipe(
 						Effect.andThen(slack.post(intern.channel, intern.threadTs, text, p)),
 						Effect.ignore,
@@ -415,7 +422,6 @@ export class Hr extends Context.Service<
 				// What the intern writes outside its tools shows as its message on the transcript page, so it goes in the
 				// thread too. Text from before this shift started (a restart's rejoin) was already relayed.
 				const relayed = new Set<string>();
-				const relayedText = new Set<string>();
 				for (const s of yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => [])))
 					if (s.kind === "text") relayed.add(s.id);
 				const relayLock = yield* Semaphore.make(1);
@@ -431,7 +437,6 @@ export class Hr extends Context.Service<
 								(s) => {
 									relayed.add(s.id);
 									if (s.kind !== "text") return Effect.void;
-									relayedText.add(s.text);
 									return post(s.text);
 								},
 								{ discard: true },
@@ -445,20 +450,18 @@ export class Hr extends Context.Service<
 				let shown = "";
 				const show = (title: string, done: boolean) =>
 					relay.pipe(
-						Effect.map((steps) =>
-							planBlocks(
-								title,
-								steps.filter((s) => s.at >= boardSince),
-								done,
-								watch,
-							),
+						Effect.map((steps) => steps.filter((s) => s.at >= boardSince)),
+						Effect.flatMap((steps) =>
+							Effect.gen(function* () {
+								// A follow-up's plan block appears once it runs a tool; a plain answer needs none.
+								if (!board && boardSince > 0 && steps.some((s) => s.kind === "tool")) board = yield* newBoard;
+								const blocks = planBlocks(title, steps, done, watch);
+								const json = JSON.stringify(blocks);
+								if (!board || json === shown) return;
+								shown = json;
+								yield* slack.update(intern.channel, board, title, blocks);
+							}),
 						),
-						Effect.flatMap((blocks) => {
-							const json = JSON.stringify(blocks);
-							if (!board || json === shown) return Effect.void;
-							shown = json;
-							return slack.update(intern.channel, board, title, blocks);
-						}),
 						Effect.ignore,
 					);
 				let live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
@@ -585,10 +588,12 @@ export class Hr extends Context.Service<
 							(s) => s.kind === "tool" && s.name === "hand_in",
 						)?.at ?? start) < start;
 					const followUp = next !== undefined && next !== input;
-					// A follow-up answered in the thread already; its hand-in is just a summary of that.
-					if (!lingeredBefore && (!followUp || lastSpoke < runStart)) {
-						yield* slack.post(intern.channel, intern.threadTs, work.result, p).pipe(Effect.ignore);
-						yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, work.result);
+					// An empty result means the intern answered in the thread, so its last answer stands in for it. Either is
+					// posted unless the intern already said it word for word; a "say" status line doesn't swallow a hand-in.
+					const answer = work.result.trim() ? work.result : outcome.lastAnswer;
+					if (!lingeredBefore && answer?.trim() && !relayedText.has(answer) && !relayedText.has(answer.trim())) {
+						yield* slack.post(intern.channel, intern.threadTs, answer, p).pipe(Effect.ignore);
+						yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, answer);
 					}
 					resultPosted = true;
 					const mailbox = yield* Queue.unbounded<string>();
@@ -612,18 +617,12 @@ export class Hr extends Context.Service<
 					stints.set(intern.number, Date.now());
 					shown = "";
 					boardSince = Date.now();
-					board = yield* newBoard;
+					board = "";
 					live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
 				}
 				stints.delete(intern.number);
 				const work = yield* Ref.get(handedIn);
-				// Without a hand-in, the result is the intern's last message, which is already in the thread.
-				const lastAnswerPosted =
-					!work &&
-					!laidOff.has(intern.number) &&
-					outcome.lastAnswer !== undefined &&
-					relayedText.has(outcome.lastAnswer);
-				yield* fire(intern, start, outcome, work, resultPosted || lastAnswerPosted);
+				yield* fire(intern, start, outcome, work, resultPosted, relayedText);
 			});
 
 			/**
