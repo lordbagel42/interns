@@ -1,0 +1,307 @@
+import { Effect, Fiber, Semaphore } from "effect";
+import { assignment, coordinatorBrief, teammateBrief } from "./briefs.ts";
+import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
+import { Mailroom } from "./mailroom.ts";
+import { Memory } from "./memory.ts";
+import { Office } from "./office.ts";
+import { badge, badgeCard, onboarding, type Persona, welcomeBack } from "./persona.ts";
+import { watchLink } from "./progress.ts";
+import { type ContextLine, type MessageEvent, Slack } from "./slack.ts";
+
+/** Hiring: a new intern or team for a request, a rehire, and a coordinator's hire_teammate. */
+export const makeHiring = (hr: {
+	readonly watchUrl: (intern: Intern) => string;
+	readonly cast: (task: string, lines: ReadonlyArray<ContextLine>) => Effect.Effect<Persona>;
+	readonly onboard: (
+		persona: Persona,
+		at: {
+			sprite: string;
+			channel: string;
+			threadTs: string;
+			requester: string;
+			team: number | null;
+			supervisor: string;
+			printAt?: string;
+		},
+	) => Effect.Effect<Intern, unknown>;
+	readonly claimDesk: (number: number, onWait: Effect.Effect<void>) => Effect.Effect<Desk, unknown>;
+	readonly roster: (mate: Intern, line: string) => Effect.Effect<void>;
+	/** Lets later messages in a thread through once its first request has an intern. */
+	readonly onboarded: (key: string) => Effect.Effect<void>;
+	/** One stint of work; see Hr's shift. */
+	readonly shift: (intern: Intern, input: string) => Effect.Effect<void, unknown>;
+}) =>
+	Effect.gen(function* () {
+		const interns = yield* Interns;
+		const mailroom = yield* Mailroom;
+		const memory = yield* Memory;
+		const office = yield* Office;
+		const slack = yield* Slack;
+		const { watchUrl, cast, onboard, claimDesk, roster, onboarded, shift } = hr;
+
+		/** What HR remembers that could help with a task, as a section for the intern's assignment. */
+		const recollection = (requester: string, handle: string, task: string) =>
+			Effect.all(
+				[
+					// The context generator gives the peer card and the representation of this person, with no question.
+					memory.context(handle),
+					memory.recall(
+						`An intern is about to work for ${requester} on this task: ${task}\nWhat from earlier internships would help: ${requester}'s preferences and earlier requests to interns, and how past interns handled similar work? A few short bullet points. If nothing relevant is known, say exactly "nothing".`,
+					),
+				],
+				{ concurrency: "unbounded" },
+			).pipe(
+				Effect.map(([context, brief]) =>
+					[
+						context ? `What Honcho knows about ${requester} (peer card and representation):\n${context}` : "",
+						brief && !/^nothing\.?$/i.test(brief)
+							? `What HR remembers from earlier internships (may be out of date; recall asks for more):\n${brief}`
+							: "",
+					]
+						.filter(Boolean)
+						.map((section) => `\n\n${section}`)
+						.join(""),
+				),
+			);
+
+		/** Each coordinator's assignment, for the teammates they hire, and their teammates' shifts. Lost on restart. */
+		const teams = new Map<number, { brief: string; shifts: Array<Fiber.Fiber<unknown, unknown>> }>();
+
+		/**
+		 * Hires one intern for a task. When the request asks for several (`size` > 1), that intern is a coordinator, who
+		 * hires teammates onto the same desk and seat with hire_teammate. The hire ends when the whole team is done.
+		 */
+		const hire = Effect.fn("Hr.hire")(function* (
+			event: MessageEvent,
+			threadTs: string,
+			requester: string,
+			task: string,
+			size = 1,
+		) {
+			const welcome = onboarding();
+			const welcomeTs = yield* slack.post(event.channel, threadTs, welcome).pipe(Effect.orElseSucceed(() => ""));
+			const lines = yield* slack.context(event.channel, event.thread_ts);
+			const persona = yield* cast(task, lines);
+			const desk = yield* claimDesk(
+				persona.number,
+				slack.post(event.channel, threadTs, "Desks are still being set up. Hang tight.").pipe(Effect.ignore),
+			);
+			const [, remembered] = yield* Effect.all(
+				[
+					office.resetDesk(desk.name, desk.golden),
+					recollection(requester, yield* slack.userHandle(event.user ?? ""), task),
+				],
+				{ concurrency: "unbounded" },
+			);
+			const coordinator = size > 1;
+			const intern = yield* onboard(persona, {
+				sprite: desk.name,
+				channel: event.channel,
+				threadTs,
+				requester,
+				team: coordinator ? persona.number : null,
+				supervisor: requester,
+				// The "badge printing" message turns into the printed badge.
+				...(welcomeTs ? { printAt: welcomeTs } : {}),
+			});
+			yield* onboarded(`${event.channel}:${threadTs}`);
+			yield* memory.remember(
+				event.channel,
+				threadTs,
+				{ slackUser: event.user ?? "", handle: yield* slack.userHandle(event.user ?? ""), name: requester },
+				event.text ?? "",
+			);
+			const brief = `${assignment(requester, event.text ?? "", task, lines)}${remembered}`;
+			if (!coordinator) return yield* shift(intern, brief);
+			const team = { brief, shifts: [] as Array<Fiber.Fiber<unknown, unknown>> };
+			teams.set(intern.number, team);
+			yield* shift(intern, `${brief}${coordinatorBrief(size)}`).pipe(
+				// Teammates outlast a coordinator who hands in early; the seat stays taken until the last one is done.
+				Effect.andThen(Effect.suspend(() => Fiber.joinAll(team.shifts))),
+				Effect.ignore,
+				Effect.ensuring(Effect.sync(() => teams.delete(intern.number))),
+			);
+		});
+
+		/** A coordinator's hire_teammate: a new intern at the coordinator's desk, working on `job`. */
+		/** Hands out a coordinator's former teammates one at a time, so parallel hires never bring back the same one. */
+		const formerLock = yield* Semaphore.make(1);
+		/** Claims a former teammate of the coordinator who is off the clock; none when every one is back. */
+		const claimFormer = (coordinator: Intern) =>
+			formerLock.withPermits(1)(
+				Effect.gen(function* () {
+					const former = (yield* interns.onTeam(coordinator.number)).find(
+						(i) => i.number !== coordinator.number && i.status === "fired",
+					);
+					if (former) yield* interns.update(former.number, { status: "working" });
+					return former;
+				}),
+			);
+
+		/**
+		 * One teammate for a coordinator: their former teammate back if one is off the clock (a rehired coordinator gets
+		 * their old team back), otherwise a new intern.
+		 */
+		const hireOne = (coordinator: Intern, job: string) =>
+			Effect.gen(function* () {
+				const team = teams.get(coordinator.number);
+				const lines = yield* slack.context(coordinator.channel, coordinator.threadTs);
+				const former = yield* claimFormer(coordinator);
+				let mate: Intern;
+				if (former) {
+					if (former.sprite !== coordinator.sprite) yield* office.move(former.conversationId, coordinator.sprite);
+					yield* office
+						.brief(former.conversationId, yield* mailroom.instructions(personaOf(former)))
+						.pipe(Effect.ignore);
+					mate = {
+						...former,
+						sprite: coordinator.sprite,
+						status: "working",
+						channel: coordinator.channel,
+						threadTs: coordinator.threadTs,
+						requester: coordinator.requester,
+						rehires: former.rehires + 1,
+					};
+					yield* interns.update(mate.number, {
+						sprite: mate.sprite,
+						channel: mate.channel,
+						threadTs: mate.threadTs,
+						requester: mate.requester,
+						rehires: mate.rehires,
+					});
+					yield* Effect.logInfo(`rehired ${badge(personaOf(mate))} onto team #${coordinator.number}`);
+				} else
+					mate = yield* onboard(yield* cast(job, lines), {
+						sprite: coordinator.sprite,
+						channel: coordinator.channel,
+						threadTs: coordinator.threadTs,
+						requester: coordinator.requester,
+						team: coordinator.number,
+						supervisor: `${coordinator.name} (coordinator)`,
+					});
+				const persona = personaOf(mate);
+				yield* roster(
+					mate,
+					`:${mate.emoji}: ${badge(persona)}${former ? " (back again)" : ""} <${watchUrl(mate)}|is working>: ${job.split("\n")[0]?.slice(0, 100)}`,
+				);
+				const everyone = (yield* interns.onTeam(coordinator.number))
+					.filter((i) => i.status === "working" || i.number === mate.number)
+					.map(personaOf);
+				const input = `${former ? "You've been rehired! " : ""}${coordinator.name} (Intern #${coordinator.number}), the coordinator of this task, ${former ? "brought you back" : "hired you"} to help with it.
+
+Your part: ${job}
+
+${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with team_message if anything is unclear.`}${teammateBrief(everyone, personaOf(coordinator), persona)}`;
+				const fiber = yield* shift(mate, input).pipe(
+					Effect.catchCause((cause) => Effect.logError(`${badge(persona)}'s shift failed`, cause)),
+					Effect.forkDetach(),
+				);
+				team?.shifts.push(fiber);
+				return `${persona.name} (Intern #${persona.number})${former ? ", back from your old team" : ""}`;
+			}).pipe(
+				Effect.catchCause((cause) => Effect.logError("hiring a teammate failed", cause).pipe(Effect.as(undefined))),
+			);
+
+		/** A coordinator's hire_teammate: `count` new interns at the coordinator's desk, each working on `job`. */
+		const hireTeammate = (coordinator: Intern) => (job: string, count: number) =>
+			Effect.runPromise(
+				Effect.gen(function* () {
+					if (coordinator.team !== coordinator.number)
+						return "Only a team coordinator can hire teammates. Do the work yourself.";
+					const n = Math.max(1, Math.min(Math.round(count), 100));
+					const hired = (yield* Effect.all(
+						Array.from({ length: n }, () => hireOne(coordinator, job)),
+						{ concurrency: 10 },
+					)).filter((name) => name !== undefined);
+					if (hired.length === 0) return "HR could not hire a teammate just now. Do that part yourself.";
+					const failed = n - hired.length;
+					return `You hired ${hired.join(", ")}. They start now on: ${job}. They share your computer. Put their tasks on team_tasks and talk with team_message.${failed ? ` HR could not hire ${failed} more just now.` : ""}`;
+				}),
+			);
+
+		const rehire = Effect.fn("Hr.rehire")(function* (
+			former: Intern,
+			event: MessageEvent,
+			threadTs: string,
+			requester: string,
+			request: string,
+		) {
+			const p = personaOf(former);
+			const welcome = `Re-onboarding ${badge(p)}. Please hold.`;
+			const welcomeTs = yield* slack
+				.postBlocks(event.channel, threadTs, welcome, [
+					{ type: "section", text: { type: "mrkdwn", text: welcome } },
+					watchLink(watchUrl(former), p.name),
+				])
+				.pipe(Effect.orElseSucceed(() => ""));
+			// Claim them first, so nobody hands their desk to someone else meanwhile.
+			yield* interns.update(former.number, { status: "working" });
+			// A fired intern whose desk nobody has taken since (or who still has a pre-desk Sprite) picks up where they left off.
+			const desk = (yield* interns.desks).find((d) => d.name === former.sprite);
+			const retired = former.status !== "fired" || (desk !== undefined && desk.occupant !== former.number);
+			let sprite = former.sprite;
+			if (retired) {
+				const fresh = yield* claimDesk(
+					former.number,
+					slack.post(event.channel, threadTs, "Every desk is taken. Waiting for one to free up.").pipe(Effect.ignore),
+				);
+				yield* office.resetDesk(fresh.name, fresh.golden);
+				yield* office.move(former.conversationId, fresh.name);
+				sprite = fresh.name;
+			}
+			// Hired under older instructions, they would not know about tools added since.
+			yield* office.brief(former.conversationId, yield* mailroom.instructions(p)).pipe(Effect.ignore);
+			const intern: Intern = {
+				...former,
+				sprite,
+				status: "working",
+				channel: event.channel,
+				threadTs,
+				requester,
+			};
+			yield* interns.update(former.number, {
+				sprite,
+				status: "working",
+				channel: event.channel,
+				threadTs,
+				requester,
+				rehires: former.rehires + 1,
+			});
+			// Their old badge stopped working when they were fired; HR reissues it once they have a desk.
+			if (welcomeTs)
+				yield* slack
+					.card(
+						event.channel,
+						threadTs,
+						badgeCard(p, {
+							supervisor: requester,
+							desk: sprite,
+							watchUrl: watchUrl(former),
+							rehires: former.rehires + 1,
+						}),
+						undefined,
+						welcomeTs,
+					)
+					.pipe(
+						Effect.tapError((e) => Effect.logWarning(`could not reissue a badge: ${e.message}`)),
+						Effect.ignore,
+					);
+			yield* slack.post(event.channel, threadTs, welcomeBack(p), p).pipe(Effect.ignore);
+			const lines = yield* slack.context(event.channel, event.thread_ts);
+			const input = `You've been rehired! ${retired ? "Your old computer was wiped while you were gone, so this one is fresh; you still remember last time." : "Your files from last time are still on your computer."}\n\n${assignment(requester, request, request || "Whatever they ask in the conversation below.", lines)}`;
+			yield* memory.remember(
+				event.channel,
+				threadTs,
+				{ slackUser: event.user ?? "", handle: yield* slack.userHandle(event.user ?? ""), name: requester },
+				event.text ?? "",
+			);
+			const remembered = yield* recollection(
+				requester,
+				yield* slack.userHandle(event.user ?? ""),
+				request || "whatever they ask in the thread",
+			);
+			yield* shift({ ...intern, rehires: former.rehires + 1 }, `${input}${remembered}`);
+		});
+
+		return { hire, rehire, hireTeammate };
+	});
