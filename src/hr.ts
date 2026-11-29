@@ -107,6 +107,8 @@ export class Hr extends Context.Service<
 		letGo(click: { nonce: string; number: number; userId: string }): Effect.Effect<void>;
 		/** Interns marked working when the process stopped lost their desk; let them go. */
 		readonly recover: Effect.Effect<void>;
+		/** When a working intern's current stint began. */
+		clockedIn(number: number): number | undefined;
 	}
 >()("interns/Hr") {
 	static readonly layer = Layer.effect(
@@ -741,6 +743,7 @@ export class Hr extends Context.Service<
 						);
 					}
 				}),
+				clockedIn: (number) => stints.get(number),
 			});
 		}),
 	);

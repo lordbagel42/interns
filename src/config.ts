@@ -12,6 +12,8 @@ export class AppConfig extends Context.Service<
 		readonly spritesToken: Redacted.Redacted;
 		readonly slackToken: Redacted.Redacted;
 		readonly slackAppId: string;
+		/** The Slack workspace's web address, for links to threads on the Wall. */
+		readonly slackUrl: string;
 		/** OpenAI-compatible base of Fireworks, ending in /inference/v1. */
 		readonly llmBase: string;
 		readonly llmKey: Redacted.Redacted;
@@ -39,6 +41,7 @@ export const AppConfigLive = Layer.effect(
 			spritesToken: yield* Config.Redacted("SPRITES_TOKEN"),
 			slackToken: yield* Config.Redacted("SLACK_BOT_TOKEN"),
 			slackAppId: yield* Config.String("SLACK_APP_ID").pipe(Config.withDefault("A0CMKDGNZ43")),
+			slackUrl: yield* Config.String("SLACK_URL").pipe(Config.withDefault("https://hackclub.slack.com")),
 			llmBase: yield* Config.String("LLM_BASE").pipe(Config.withDefault("https://api.fireworks.ai/inference/v1")),
 			llmKey: yield* Config.Redacted("NEXUS_API_KEY"),
 			llmModel: yield* Config.String("LLM_MODEL").pipe(Config.withDefault("auto")),

@@ -66,11 +66,16 @@ const slackInteractivity = HttpRouter.add(
 	),
 );
 
-/** The Wall of Former Interns, as public data: no task text, channels or requesters. */
+/**
+ * The Wall of Former Interns, as public data: no task text or requesters. The Slack link opens only for people who can
+ * already see the thread; DMs get none.
+ */
 const wall = HttpRouter.add(
 	"GET",
 	"/api/wall",
 	Effect.gen(function* () {
+		const { slackUrl } = yield* AppConfig;
+		const hr = yield* Hr;
 		const all = yield* (yield* Interns).all;
 		return yield* HttpServerResponse.json(
 			all.map((i) => ({
@@ -86,22 +91,24 @@ const wall = HttpRouter.add(
 				firedAt: i.firedAt,
 				tenureMs: i.tenureMs,
 				rehires: i.rehires,
+				clockedInAt: i.status === "working" ? (hr.clockedIn(i.number) ?? i.hiredAt) : null,
+				slack: i.channel.startsWith("D") ? null : `${slackUrl}/archives/${i.channel}/p${i.threadTs.replace(".", "")}`,
 			})),
 		);
 	}),
 );
 
-/** The transcript viewer, built from web/ into one self-contained page by `pnpm --dir web build`. */
-const viewer = new URL("../web/dist/index.html", import.meta.url);
+/** The web app (the Wall and transcripts), built from web/ into one self-contained page by `pnpm --dir web build`. */
+const app = new URL("../web/dist/index.html", import.meta.url);
+const page = Effect.try(() => HttpServerResponse.html(readFileSync(app, "utf8"))).pipe(
+	Effect.orElseSucceed(() => HttpServerResponse.text("The web app isn't built.", { status: 503 })),
+);
+
+/** The Wall of Former Interns, public. */
+const home = HttpRouter.add("GET", "/", page);
 
 /** An intern's read-only transcript. The URL's key is the only thing that grants access. */
-const watch = HttpRouter.add(
-	"GET",
-	"/interns/:key",
-	Effect.try(() => HttpServerResponse.html(readFileSync(viewer, "utf8"))).pipe(
-		Effect.orElseSucceed(() => HttpServerResponse.text("The transcript viewer isn't built.", { status: 503 })),
-	),
-);
+const watch = HttpRouter.add("GET", "/interns/:key", page);
 
 const transcript = HttpRouter.add(
 	"GET",
@@ -127,4 +134,4 @@ const transcript = HttpRouter.add(
 
 const health = HttpRouter.add("GET", "/healthz", HttpServerResponse.text("ok"));
 
-export const Routes = Layer.mergeAll(slackEvents, slackInteractivity, wall, watch, transcript, health);
+export const Routes = Layer.mergeAll(slackEvents, slackInteractivity, wall, home, watch, transcript, health);
