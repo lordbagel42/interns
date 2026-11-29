@@ -281,6 +281,28 @@ export const fallbackLastWords = (mood: Mood) =>
 				"badge's on the desk.",
 			]);
 
+export type Rank = "regular" | "lead";
+
+/** HR's announcement when an intern becomes a long-lived employee, or changes rank. */
+export const promotion = (p: Persona, rank: Rank, goal: string, minutes: number, before: Rank | null) =>
+	`:tada: *${badge(p)} ${before === null ? "has been promoted" : before === rank ? "has a new goal" : rank === "lead" ? "has been promoted again" : "has been demoted"} to ${rank === "lead" ? "Lead" : "Regular"} Employee.* ` +
+	`Standing goal: _${goal}_\n` +
+	`They check in here about every ${minutes < 120 ? `${minutes} minutes` : `${Math.round(minutes / 60)} hours`}. Reply in this thread to wake them early, or fire them to end the job.`;
+
+/** What a promoted employee says when they clock in for a check-in. */
+export const clockingIn = (p: Persona, rank: Rank) =>
+	rank === "lead"
+		? pick([
+				`${p.name} badges in, coffee in hand. back to it :${p.emoji}:`,
+				`${p.name} here. reviewing the plan :${p.emoji}:`,
+				`checking in. ${p.name}, lead, still employed :${p.emoji}:`,
+			])
+		: pick([
+				`hi it's ${p.name}! just checking in :${p.emoji}:`,
+				`${p.name} reporting for check-in :${p.emoji}:`,
+				`quick check-in from ${p.name} :${p.emoji}:`,
+			]);
+
 export const onboarding = () =>
 	pick([
 		"HR is onboarding someone. Please hold.",

@@ -70,7 +70,25 @@ export type HandIn = {
 	readonly mood: Mood;
 	readonly lastWords: string;
 	readonly jobTitle: string;
+	/** A promoted employee's view of their standing goal; HR lets them go when it is done or gives no work. */
+	readonly goal?: "ongoing" | "done" | "nothing_to_do";
+	/** A promoted employee's choice of how long to rest before the next check-in. */
+	readonly nextCheckInMinutes?: number;
 };
+
+/** One thing a promoted employee does with the triggers that wake them early. */
+export type TriggerRequest =
+	| { readonly action: "list" }
+	| { readonly action: "webhook"; readonly note: string }
+	| { readonly action: "keyword"; readonly phrases: string; readonly note: string }
+	| { readonly action: "remove"; readonly id: string };
+
+/** One thing a lead employee asks HR to do about staff. */
+export type StaffRequest =
+	| { readonly action: "list" }
+	| { readonly action: "hire"; readonly task: string; readonly team: number; readonly shadow?: string }
+	| { readonly action: "promote"; readonly who: string; readonly goal: string }
+	| { readonly action: "fire"; readonly who: string };
 
 export type Issue = { readonly title: string; readonly details: string };
 
@@ -94,6 +112,10 @@ export type Desk = {
 	team(request: TeamRequest): Promise<string>;
 	/** A coordinator hires a teammate onto their desk; resolves to what the coordinator hears back. */
 	hireTeammate(job: string, count: number): Promise<string>;
+	/** A lead's hiring, promoting and firing; resolves to what they hear back. Everyone else is refused. */
+	staff(request: StaffRequest): Promise<string>;
+	/** A promoted employee's triggers; resolves to what they hear back. Interns are refused. */
+	triggers(request: TriggerRequest): Promise<string>;
 };
 
 /** One thing an intern does on their team's board. */
@@ -264,6 +286,18 @@ export class Office extends Context.Service<
 						description:
 							"A 3 to 7 word public job title for what you did, with no names, secrets or private details, e.g. 'Summarized a design thread'.",
 					}),
+					goal_status: opt(
+						oneOf(["ongoing", "done", "nothing_to_do"], {
+							description:
+								"Promoted employees only. ongoing: more work later. done: the standing goal is complete. nothing_to_do: the goal gives you no work and will not (it is unclear, or gone). HR lets you go on done or nothing_to_do.",
+						}),
+					),
+					next_check_in_minutes: opt(
+						int({
+							description:
+								"Promoted employees only. How long to rest before your next check-in, 5 to 1440. Pick it for what comes next (sooner when you wait on a CI run, later when nothing will change). Leave it out for your usual interval.",
+						}),
+					),
 				}),
 				execute: async (args, api) => {
 					desks.get(api.conversationId)?.handIn({
@@ -271,6 +305,8 @@ export class Office extends Context.Service<
 						mood: args.mood as Mood,
 						lastWords: args.last_words,
 						jobTitle: args.job_title,
+						goal: args.goal_status as HandIn["goal"],
+						nextCheckInMinutes: args.next_check_in_minutes,
 					});
 					return {
 						output: [{ type: "text", text: "Handed in. Please return your lanyard." }],
@@ -619,6 +655,67 @@ export class Office extends Context.Service<
 				}),
 			});
 
+			const triggers = defineTool({
+				name: "triggers",
+				description:
+					"Promoted employees only: things that wake you before your next check-in. list: your triggers. webhook: make a secret URL; any POST to it wakes you with what was sent (give it to a GitHub repo webhook through the gateway, or to any service that can POST). keyword: wake when someone in the channel writes one of these phrases. remove: delete a trigger by its ID.",
+				parameters: obj({
+					action: oneOf(["list", "webhook", "keyword", "remove"]),
+					note: opt(str({ description: "For webhook and keyword: what it is for, e.g. 'CI runs on main'." })),
+					phrases: opt(str({ description: "For keyword: comma-separated phrases, e.g. 'deploy, outage, is down'." })),
+					id: opt(str({ description: "For remove: the trigger's ID from list." })),
+				}),
+				execute: async (args, api) => {
+					const say = (text: string) => ({ output: [{ type: "text" as const, text }] });
+					const desk = desks.get(api.conversationId);
+					if (!desk) return say("Nobody is listening right now; keep working.");
+					const { action } = args;
+					if (action === "list") return say(await desk.triggers({ action }));
+					if (action === "remove")
+						return args.id ? say(await desk.triggers({ action, id: args.id })) : say("remove needs an id.");
+					if (!args.note) return say(`${action} needs a note.`);
+					if (action === "webhook") return say(await desk.triggers({ action, note: args.note }));
+					return args.phrases
+						? say(await desk.triggers({ action, phrases: args.phrases, note: args.note }))
+						: say("keyword needs phrases.");
+				},
+			});
+
+			const staff = defineTool({
+				name: "staff",
+				description:
+					"Lead employees only: manage interns. list: every intern on the clock or promoted, with their threads. hire: post a new requisition in your channel, and HR hires an intern (or a team of up to 3) for the task in its own thread. With shadow, the intern instead shadows a regular employee: they work in that employee's thread, at that employee's computer, with the employee's goal and notes as context. promote: make a former intern a regular employee with a standing goal. fire: let an intern or a regular employee go now.",
+				parameters: obj({
+					action: oneOf(["list", "hire", "promote", "fire"]),
+					task: opt(
+						str({ description: "For hire: the task, complete enough for someone who has not seen your thread." }),
+					),
+					team: opt(int({ description: "For hire: how many interns work on it together, 1 to 3 (default 1)." })),
+					shadow: opt(
+						str({ description: "For hire: a regular employee's number or name, for an intern who shadows them." }),
+					),
+					who: opt(str({ description: "For promote and fire: the intern's number (like 12) or name." })),
+					goal: opt(str({ description: "For promote: the standing goal they work toward." })),
+				}),
+				execute: async (args, api) => {
+					const say = (text: string) => ({ output: [{ type: "text" as const, text }] });
+					const desk = desks.get(api.conversationId);
+					if (!desk) return say("Nobody is listening right now; keep working.");
+					const { action } = args;
+					if (action === "list") return say(await desk.staff({ action }));
+					if (action === "hire")
+						return args.task
+							? say(await desk.staff({ action, task: args.task, team: args.team ?? 1, shadow: args.shadow }))
+							: say("hire needs a task.");
+					if (!args.who) return say(`${action} needs who.`);
+					if (action === "promote")
+						return args.goal
+							? say(await desk.staff({ action, who: args.who, goal: args.goal }))
+							: say("promote needs a goal.");
+					return say(await desk.staff({ action, who: args.who }));
+				},
+			});
+
 			const registry = createRegistry();
 			registry.install(CodingTools);
 			registry.install(createSpritesExtension());
@@ -641,6 +738,8 @@ export class Office extends Context.Service<
 						seniorEngineer,
 						watchGithub,
 						watchStop,
+						staff,
+						triggers,
 					],
 				}),
 			);

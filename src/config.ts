@@ -2,11 +2,19 @@ import { mkdirSync } from "node:fs";
 import { Config, Context, Effect, Layer, Option, type Redacted } from "effect";
 
 /**
- * Who may hire or rehire an intern when HIRE_USERS is not set: raygen, niko and Parker Rupe.
- * raygen's ID is the raygen ID that MAINTAINER in hr.ts also uses.
- * niko gave the other two IDs in the Slack thread. They are in the order niko wrote them.
+ * Who may hire or rehire an intern when HIRE_USERS is not set: raygen (U08R4KDL6UF, the MAINTAINER in hr.ts) and
+ * niko (U08SF8MVC82).
  */
-const HIRE_USERS_DEFAULT = "U08R4KDL6UF,U08SF8MVC82,U08SPJPNKDZ";
+const HIRE_USERS_DEFAULT = "U08R4KDL6UF,U08SF8MVC82";
+
+/** The only Slack channels HR listens in when CHANNELS is not set: #hedge-fund-pancakes. */
+const CHANNELS_DEFAULT = "C09Q61K1R1B";
+
+const idList = (ids: string) =>
+	ids
+		.split(",")
+		.map((id) => id.trim())
+		.filter((id) => id !== "");
 
 /** Everything the front desk reads from its environment. */
 export class AppConfig extends Context.Service<
@@ -27,6 +35,8 @@ export class AppConfig extends Context.Service<
 		/** Always "auto": Nexus picks the model. */
 		readonly llmModel: string;
 		readonly maxInterns: number;
+		/** Default minutes of rest between a promoted employee's work sessions, by rank; an employee may pick its own. */
+		readonly checkInMinutes: { readonly regular: number; readonly lead: number };
 		/** Amp webhook that interns' bug reports go to; reports are refused without it. */
 		readonly feedbackUrl: Option.Option<Redacted.Redacted>;
 		/** Where HR reads GitHub events for interns' subscriptions; a gateway base URL works here too. */
@@ -39,6 +49,9 @@ export class AppConfig extends Context.Service<
 		readonly hireUsers: ReadonlyArray<string>;
 		/** A Claude Code OAuth token from `claude setup-token`, for the senior engineer; off without it. */
 		readonly claudeToken: Option.Option<Redacted.Redacted>;
+		/** Slack channel IDs HR listens in; messages anywhere else, DMs included, are ignored. Empty means everywhere. */
+		readonly channels: ReadonlyArray<string>;
+
 		/** Honcho, where HR remembers people and past internships; memory is off without a key. */
 		readonly honcho: Option.Option<{
 			readonly key: Redacted.Redacted;
@@ -67,6 +80,10 @@ export const AppConfigLive = Layer.effect(
 			llmModel: yield* Config.String("LLM_MODEL").pipe(Config.withDefault("auto")),
 			// Matches the Sprites Free plan's 3 Sprites, so working interns alone never fill every desk.
 			maxInterns: yield* Config.Int("MAX_INTERNS").pipe(Config.withDefault(3)),
+			checkInMinutes: {
+				regular: yield* Config.Int("REGULAR_CHECK_IN_MINUTES").pipe(Config.withDefault(30)),
+				lead: yield* Config.Int("LEAD_CHECK_IN_MINUTES").pipe(Config.withDefault(180)),
+			},
 			feedbackUrl: yield* Config.option(Config.Redacted("INTERN_FEEDBACK_URL")),
 			githubApiBase: yield* Config.String("GITHUB_API_BASE").pipe(Config.withDefault("https://api.github.com")),
 			githubToken: yield* Config.option(Config.Redacted("GITHUB_TOKEN")),
@@ -90,6 +107,8 @@ export const AppConfigLive = Layer.effect(
 				),
 			),
 			claudeToken: yield* Config.option(Config.Redacted("CLAUDE_CODE_OAUTH_TOKEN")),
+			channels: yield* Config.String("CHANNELS").pipe(Config.withDefault(CHANNELS_DEFAULT), Config.map(idList)),
+
 			honcho: Option.map(yield* Config.option(Config.Redacted("HONCHO_API_KEY")), (key) => ({
 				key,
 				workspace: "hack-club-interns",
