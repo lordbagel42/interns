@@ -35,7 +35,7 @@ async function poll() {
 }
 
 onMount(() => {
-	document.title = "Wall of Former Interns · Intern HR";
+	document.title = "Wall of Former Interns · Disposable Interns";
 	poll();
 	const p = setInterval(poll, 5000);
 	const t = setInterval(() => {
@@ -65,10 +65,10 @@ const n = (x: number) => x.toLocaleString("en-US");
 <div class="min-h-dvh">
 	<header class="sticky top-0 z-20 border-b bg-background/80 backdrop-blur-md">
 		<div class="mx-auto flex h-14 max-w-6xl items-center gap-3 px-4 sm:px-6">
-			<div class="flex items-center gap-2 text-sm font-medium">
+			<a href="/" class="flex items-center gap-2 text-sm font-medium">
 				<span class="grid size-6 place-items-center rounded-md bg-foreground text-background"><IdCardIcon class="size-3.5" /></span>
-				Intern HR
-			</div>
+				Disposable Interns
+			</a>
 			<span class="text-muted-foreground/40">/</span>
 			<span class="truncate text-sm text-muted-foreground">Wall of Former Interns</span>
 			{#if offline}<span class="ml-auto text-xs text-amber-400">Reconnecting…</span>{/if}

@@ -152,6 +152,17 @@
 		color-scheme: dark;
 		-webkit-font-smoothing: antialiased;
 		scrollbar-color: var(--muted) transparent;
+		caret-color: var(--brand);
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		html {
+			scroll-behavior: smooth;
+		}
+	}
+	a:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: 3px;
+		border-radius: 4px;
 	}
 	::selection {
 		background: color-mix(in oklch, var(--brand) 35%, transparent);
