@@ -34,11 +34,22 @@ export const internTools = (office: {
 }) => {
 	const { desks, watches, stopWatches, stepsOf } = office;
 
+	/** Slack splits a message's text past about 4,000 characters into several messages. */
+	const SAY_LIMIT = 4000;
 	const say = defineTool({
 		name: "say",
-		description: `Post one short message in the Slack thread, in your own voice: a status line when you start something slow or hit a snag, or an answer to someone who replied in the thread.`,
+		description: `Post one short message in the Slack thread, in your own voice: a status line when you start something slow or hit a snag, or an answer to someone who replied in the thread. At most ${SAY_LIMIT} characters: Slack splits longer messages, which breaks code blocks.`,
 		parameters: obj({ text: str() }),
 		execute: async (args, api) => {
+			if (args.text.length > SAY_LIMIT)
+				return {
+					output: [
+						{
+							type: "text",
+							text: `Not posted: it is ${args.text.length} characters, and Slack splits a message over ${SAY_LIMIT} into several, which breaks code blocks. Shorten it, split it yourself at a natural break, or post the long part as a file with share_file.`,
+						},
+					],
+				};
 			const desk = desks.get(api.conversationId);
 			if (!desk)
 				return {
