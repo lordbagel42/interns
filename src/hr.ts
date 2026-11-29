@@ -100,6 +100,17 @@ const REPLY_PROMPT = `An AI intern is working on a task inside a Slack thread, a
 - "nobody": side chatter between people that needs nothing from the intern.
 When unsure between "intern" and "nobody", choose "intern". Reply with JSON only: {"to": "intern" | "new" | "fire" | "nobody"}.`;
 
+const QuickReply = Schema.Struct({ reply: Schema.String });
+
+const QUICK_REPLY_PROMPT = `You are the live chat voice of an AI intern who is busy working in a Slack thread. The intern itself only reads messages between tool calls, which can take minutes, so you answer at once in its place.
+Write the intern's reply to the new message: one to three short, casual sentences in the intern's voice and quirk.
+- Base every fact on the intern's task and its recent activity. Never claim work that is not in the activity. Say what the intern is doing right now when it helps.
+- A question you can answer from the activity: answer it. One that needs new work: say the intern will look into it after the current step.
+- An instruction or correction: acknowledge it in a few words; the intern gets the message and acts on it.
+- Never give localhost or 127.0.0.1 addresses; nobody in Slack can open them. Share a public URL only when the activity shows it.
+- Nothing to answer (thanks, "ok", an emoji): reply "".
+Reply with JSON only: {"reply": string}.`;
+
 const TRIAGE_PROMPT = `You screen Slack messages for "Intern HR", a bot that hires a throwaway AI intern (with its own Linux computer) to do a task.
 Decide whether the message is asking an intern to do something now. "intern come fix this", "hey intern, summarize this thread", "can an intern check why CI fails" are requests. Talking about interns ("our intern program", "I was an intern at Google", "the intern did great") is not.
 If it is a request, restate the task in one or two plain sentences, resolving words like "this" from the conversation when you can.
@@ -1161,6 +1172,30 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 				yield* shift({ ...intern, rehires: former.rehires + 1 }, `${input}${remembered}`);
 			});
 
+			/** What a busy intern answers right away to a thread reply, from its task and recent steps; "" for nothing. */
+			const quickReply = (intern: Intern, who: string, text: string, lines: ReadonlyArray<ContextLine>) =>
+				Effect.gen(function* () {
+					const steps = yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []));
+					const stint = steps.slice(steps.findLastIndex((st) => st.kind === "input" && STINT_START.test(st.text)));
+					const task = stint[0]?.kind === "input" ? stint[0].text.slice(0, 1500) : "";
+					const activity = stint
+						.slice(1)
+						.filter((st) => st.kind !== "thinking")
+						.slice(-15)
+						.map((st) =>
+							st.kind === "tool"
+								? `- ${toolTitle(st.name, st.args)}${st.status === "running" ? ` (running for ${Math.round((Date.now() - st.at) / 1000)}s)` : ""}`
+								: `- ${st.kind === "input" ? "got" : "wrote"}: ${st.text.slice(0, 300)}`,
+						)
+						.join("\n");
+					const { reply } = yield* llm.json(
+						QuickReply,
+						QUICK_REPLY_PROMPT,
+						`The intern: ${intern.name}. Quirk: ${intern.quirk}.\n\nTask:\n${task}\n\nRecent activity, oldest first:\n${activity || "(just started)"}\n\nThe thread, oldest first:\n${transcript(lines)}\n\nNew message from ${who}:\n${text}`,
+					);
+					return reply.trim().slice(0, 600);
+				}).pipe(Effect.orElseSucceed(() => ""));
+
 			const route: (event: MessageEvent) => Effect.Effect<void, unknown> = Effect.fn("Hr.route")(function* (
 				event: MessageEvent,
 			) {
@@ -1244,26 +1279,20 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 									heard = true;
 									continue;
 								}
+								// The intern reads replies only between tool calls; its quick voice answers in the thread now.
+								const quick = intern === targets[0] ? yield* quickReply(intern, who, text, lines) : "";
+								if (quick) yield* slack.post(event.channel, threadTs, quick, personaOf(intern)).pipe(Effect.ignore);
+								const already = quick
+									? `\n(You already answered this in the thread right away: "${quick}". Do not say it again; act on the message and post only what is new.)`
+									: "";
 								if (
 									!(yield* office.steer(
 										intern.conversationId,
-										`[Slack] ${who} (${role}) replied in your thread:\n${text}`,
+										`[Slack] ${who} (${role}) replied in your thread:\n${text}${already}`,
 									))
 								)
 									continue;
 								heard = true;
-								// Replies land between tool calls; say so when one is taking a while.
-								const last = (yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []))).at(
-									-1,
-								);
-								if (last?.kind === "tool" && last.status === "running" && Date.now() - last.at > 20_000)
-									yield* slack
-										.post(
-											event.channel,
-											threadTs,
-											`${intern.name} is in the middle of \`${toolTitle(last.name, last.args)}\` (${Math.round((Date.now() - last.at) / 1000)}s so far). They'll see your message when it finishes.`,
-										)
-										.pipe(Effect.ignore);
 							}
 							if (!heard) return;
 							yield* memory.remember(event.channel, event.thread_ts, { slackUser: user, name: who }, text);
