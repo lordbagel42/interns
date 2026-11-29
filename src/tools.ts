@@ -169,7 +169,7 @@ export const internTools = (office: {
 	const goOnLeave = defineTool({
 		name: "go_on_leave",
 		description:
-			'Pause your internship until an event happens, such as "wait until 1pm MST then retrigger CI". HR stops your clock now and keeps your files and your desk. At that time HR wakes you in this thread with the task you leave, and you continue where you stopped. Only a time works today (a delay, an ISO 8601 time, or a time and zone). Call it last: nothing else you do after it counts, so say one line in the thread, call this, then stop. A time HR cannot read comes back with a reason and no leave.',
+			'Pause your internship until an event happens, such as "wait until 1pm MST then retrigger CI". HR stops your clock now and frees your desk, so another hire may take it and wipe your files. The leave is saved in the database and survives a restart. At that time HR wakes you in this thread, at a free desk, with the task you leave: put anything the wake needs in that task. Only a time works today (a delay, an ISO 8601 time, or a time and zone). Call it last: nothing else you do after it counts, so say one line in the thread, call this, then stop. A time HR cannot read comes back with a reason and no leave.',
 		parameters: obj({
 			until: str({
 				description:
