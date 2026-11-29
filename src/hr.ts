@@ -543,10 +543,10 @@ export class Hr extends Context.Service<
 									heard = true;
 									continue;
 								}
-								// The intern reads replies only between tool calls; its quick voice answers in the thread now.
+								// The intern reads replies only between tool calls; a quick reply in their own voice and first person goes out now.
 								const quick = intern === targets[0] ? yield* quickReply(intern, who, text, lines) : "";
 								const already = quick
-									? `\n(Your quick voice already answered this in the thread for you: "${quick}". Do not say it again. Act on the message; if that answer was wrong, correct it in one line.)`
+									? `\n(You already replied to this in the thread, between steps: "${quick}". That reply is yours; do not repeat it. Act on the message; if that reply was wrong, correct it in one line.)`
 									: "";
 								if (
 									!(yield* office.steer(

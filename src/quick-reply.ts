@@ -40,7 +40,7 @@ export const makeQuickReply = Effect.gen(function* () {
 			const { reply } = yield* llm.json(
 				QuickReply,
 				QUICK_REPLY_PROMPT,
-				`The intern: ${intern.name}. Quirk: ${intern.quirk}.\n\nWhat the intern said lately, in its own words:\n${said || "(nothing yet)"}\n\nTask:\n${task}\n\nRecent activity, oldest first:\n${activity || "(just started)"}\n\nThe thread, oldest first:\n${transcript(lines)}\n\nNew message from ${who}:\n${text}`,
+				`You are ${intern.name}. Your quirk: ${intern.quirk}.\n\nWhat you said lately, in your own words:\n${said || "(nothing yet)"}\n\nYour task:\n${task}\n\nYour recent activity, oldest first:\n${activity || "(just started)"}\n\nThe thread, oldest first:\n${transcript(lines)}\n\nNew message from ${who}:\n${text}`,
 			);
 			return reply.trim().slice(0, 600);
 		}).pipe(Effect.orElseSucceed(() => ""));
