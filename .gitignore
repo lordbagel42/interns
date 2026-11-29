@@ -2,6 +2,7 @@ node_modules/
 *.sqlite
 *.sqlite-*
 .env
+.amp/portals/
 slack/.slack/cache/
 web/dist/
 sprite/openui/dist/

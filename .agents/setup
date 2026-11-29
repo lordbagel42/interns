@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Installs the dependencies of all four projects (the front desk in src/, the wall in web/, the dashboard site in
+# sprite/openui/ and the mail Worker in mail/), so a fresh orb can run `pnpm run ci` without installing anything.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+step() {
+	local start=$SECONDS
+	"$@"
+	echo "[setup $(date +%T)] $* finished in $((SECONDS - start))s"
+}
+
+# The base image ships pnpm, but pin the version package.json asks for if it ever goes missing.
+if ! command -v pnpm >/dev/null; then
+	step npm install -g pnpm@10.24.0
+fi
+
+# Same installs CI makes, frozen so setup fails loudly on a stale lockfile instead of rewriting one.
+step pnpm install --frozen-lockfile
+step pnpm --dir web install --frozen-lockfile
+step pnpm --dir sprite/openui install --frozen-lockfile
+step pnpm --dir mail install --frozen-lockfile
+
+# The shellcheck npm package downloads its binary on first use; fetch it now so `pnpm run ci` needs no network.
+step pnpm exec shellcheck --version
+
+echo "[setup $(date +%T)] ready"
