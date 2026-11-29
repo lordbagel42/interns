@@ -50,7 +50,35 @@ agent-browser install --with-deps >/dev/null 2>&1
 
 log "semoji"
 # semoji finds a Hack Club Slack emoji from emojis.raygen.dev. The intern's emoji tool uses the same service.
-[ -f "$(dirname "$0")/semoji" ] && sudo install -m 0755 "$(dirname "$0")/semoji" /usr/local/bin/semoji
+# provision.sh reaches the Sprite on its own, so the command is written here rather than copied from a file next to it.
+sudo tee /usr/local/bin/semoji >/dev/null <<'SEMOJI'
+#!/bin/sh
+# semoji: find a Hack Club Slack emoji by name or meaning. Uses https://emojis.raygen.dev, which needs no token.
+# Usage: semoji "this is fine"        one emoji name, as :name:
+#        semoji -n 5 "sad frog"       up to 5 names
+#        semoji -k "party"            keyword mode, no AI, faster
+set -eu
+n=1
+mode=hybrid
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-n) n=$2; shift 2 ;;
+	-k) mode=keyword; shift ;;
+	*) break ;;
+	esac
+done
+[ $# -gt 0 ] || { echo "usage: semoji [-n count] [-k] query" >&2; exit 2; }
+if [ "$n" = 1 ]; then
+	curl -fsS -m 8 -G "https://emojis.raygen.dev/v1/emoji" --data-urlencode "mode=$mode" --data-urlencode "q=$*" |
+		awk '{ print ":" $0 ":" }' || { echo "semoji: no match or the service is down" >&2; exit 1; }
+else
+	curl -fsS -m 8 -G "https://emojis.raygen.dev/v1/search" --data-urlencode "mode=$mode" --data-urlencode "limit=$n" --data-urlencode "q=$*" |
+		python3 -c 'import json,sys
+print(" ".join(":"+r["name"]+":" for r in json.load(sys.stdin).get("results",[])))' ||
+		{ echo "semoji: no match or the service is down" >&2; exit 1; }
+fi
+SEMOJI
+sudo chmod 0755 /usr/local/bin/semoji
 
 touch /home/sprite/.intern-ready
 log "ready"
