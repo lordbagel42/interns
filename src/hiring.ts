@@ -69,16 +69,29 @@ export const makeHiring = (hr: {
 		) {
 			const welcome = onboarding();
 			const welcomeTs = yield* slack.post(event.channel, threadTs, welcome).pipe(Effect.orElseSucceed(() => ""));
+			// The welcome says, in small print, what HR is doing right now, until the badge prints over it.
+			const doing = (step: string) =>
+				welcomeTs
+					? slack.update(event.channel, welcomeTs, `${welcome} ${step}`, [
+							{ type: "section", text: { type: "mrkdwn", text: welcome } },
+							{ type: "context", elements: [{ type: "mrkdwn", text: `:hourglass_flowing_sand: ${step}` }] },
+						])
+					: Effect.void;
+			yield* doing("Reading the thread…");
 			const lines = yield* slack.context(event.channel, event.thread_ts);
+			yield* doing("Picking a name and a personality…");
 			const persona = yield* cast(task, lines);
+			yield* doing(`Finding a free desk for ${persona.name}…`);
 			const desk = yield* claimDesk(
 				persona.number,
-				slack.post(event.channel, threadTs, "Desks are still being set up. Hang tight.").pipe(Effect.ignore),
+				doing(`No desk is free yet (all taken, or still being set up). ${persona.name} is waiting for one…`),
 			);
+			yield* doing(`Wiping ${desk.name} back to a fresh computer, and checking what HR remembers about ${requester}…`);
 			const [, remembered] = yield* Effect.all(
 				[office.resetDesk(desk.name, desk.golden), recollection(requester, task)],
 				{ concurrency: "unbounded" },
 			);
+			yield* doing(`Opening ${persona.name}'s mailbox and starting their computer…`);
 			const coordinator = size > 1;
 			const intern = yield* onboard(persona, {
 				sprite: desk.name,
