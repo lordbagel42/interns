@@ -1,4 +1,4 @@
-import type { WebClient } from "@slack/web-api";
+import { WebClient } from "@slack/web-api";
 
 /** Channels Intern HR never touches: any whose name says "announce" (#announcements, #hq-announce, …). */
 const OFF_LIMITS = /announce/i;
@@ -27,22 +27,20 @@ export const offLimits = async (web: WebClient, channel: string): Promise<boolea
 };
 
 /**
- * Makes every call through `web` refuse to touch an off-limits channel: post, react, pin, upload, read, anything. All
- * of a WebClient's methods, filesUploadV2 included, go through apiCall, so this one place covers them.
+ * A WebClient that refuses to touch an off-limits channel: post, react, pin, upload, read, anything. Every method,
+ * filesUploadV2 included, goes through apiCall; the client binds them to it when it is built, so this is a subclass.
  */
-export const guard = (web: WebClient): WebClient => {
-	const apiCall = web.apiCall.bind(web);
-	web.apiCall = async (method, options) => {
+export class GuardedWebClient extends WebClient {
+	override async apiCall(method: string, options?: Record<string, unknown>) {
 		if (!ALLOWED.has(method)) {
-			const o = (options ?? {}) as Record<string, unknown>;
+			const o = options ?? {};
 			const channels = [o.channel, o.channel_id, ...String(o.channels ?? "").split(",")].filter(
 				(c): c is string => typeof c === "string" && c.trim() !== "",
 			);
 			for (const c of channels)
-				if (await offLimits(web, c.trim()))
+				if (await offLimits(this, c.trim()))
 					throw new Error(`${c} is an announcement channel. Intern HR does not touch announcement channels.`);
 		}
-		return apiCall(method, options);
-	};
-	return web;
-};
+		return super.apiCall(method, options);
+	}
+}

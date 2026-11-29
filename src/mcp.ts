@@ -1,13 +1,12 @@
 import { execFile } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { SpritesClient } from "@fly/sprites";
-import { WebClient } from "@slack/web-api";
 import { Effect, Option, Redacted } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { AppConfig, settingsFile } from "./config.ts";
 import { Interns } from "./db.ts";
 import { Hr } from "./hr.ts";
-import { guard } from "./off-limits.ts";
+import { GuardedWebClient } from "./off-limits.ts";
 import { Office } from "./office.ts";
 
 /**
@@ -244,7 +243,7 @@ const call = (name: unknown, args: Record<string, unknown>) =>
 			case "slack_api": {
 				const method = yield* need(args.method, "method");
 				const body = typeof args.args === "object" && args.args !== null ? (args.args as Record<string, unknown>) : {};
-				const r = yield* attempt(() => guard(new WebClient(Redacted.value(slackToken))).apiCall(method, body));
+				const r = yield* attempt(() => new GuardedWebClient(Redacted.value(slackToken)).apiCall(method, body));
 				return JSON.stringify(r);
 			}
 			case "list_desks":

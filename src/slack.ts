@@ -1,11 +1,11 @@
 import type { MessageRef, MessageStore } from "@openuidev/channels";
 import { createSlackUI, library } from "@openuidev/channels/slack";
 import { createParser } from "@openuidev/lang-core";
-import { type KnownBlock, WebClient } from "@slack/web-api";
+import type { KnownBlock } from "@slack/web-api";
 import { Context, Effect, Layer, Option, Redacted, Schedule, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { AppConfig } from "./config.ts";
-import { guard, offLimits } from "./off-limits.ts";
+import { GuardedWebClient, offLimits } from "./off-limits.ts";
 import { badge, type Persona, portrait } from "./persona.ts";
 import { count, traced } from "./telemetry.ts";
 
@@ -228,8 +228,8 @@ export class Slack extends Context.Service<
 				// Interns name methods; an absolute URL there would send the token to that URL.
 				allowAbsoluteUrls: false,
 			};
-			const web = guard(new WebClient(Redacted.value(slackToken), clientOptions));
-			const userWeb = Option.map(slackUserToken, (token) => guard(new WebClient(Redacted.value(token), clientOptions)));
+			const web = new GuardedWebClient(Redacted.value(slackToken), clientOptions);
+			const userWeb = Option.map(slackUserToken, (token) => new GuardedWebClient(Redacted.value(token), clientOptions));
 			const call = <A>(method: string, f: () => Promise<A>) =>
 				traced(
 					`slack.${method}`,
