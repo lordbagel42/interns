@@ -77,6 +77,8 @@ export type Issue = { readonly title: string; readonly details: string };
 /** What a running intern's tools report to HR. Lives in memory: a restart loses it, and HR falls back to the transcript. */
 export type Desk = {
 	say(text: string): Promise<void>;
+	/** Posts somewhere other than the intern's own thread; resolves to what the intern hears back. */
+	message(to: string, text: string): Promise<string>;
 	handIn(work: HandIn): void;
 	/** Posts a file from the intern's computer in the Slack thread. Rejects with a reason the intern can act on. */
 	share(filename: string, data: Uint8Array, comment: string): Promise<void>;
@@ -211,6 +213,26 @@ export class Office extends Context.Service<
 						};
 					await desk.say(args.text);
 					return { output: [{ type: "text", text: "Posted." }] };
+				},
+			});
+
+			const message = defineTool({
+				name: "message",
+				description:
+					"Post a message outside your own thread: in another Slack thread or channel, or as a DM to a person. Replies to it reach you like thread replies. Use say for your own thread.",
+				parameters: obj({
+					to: str({
+						description:
+							"Where to post: a Slack link to a message or thread (replies in that thread), a link to a channel (posts at the top), or a person's name or @name (a DM).",
+					}),
+					text: str(),
+				}),
+				execute: async (args, api) => {
+					const desk = desks.get(api.conversationId);
+					const text = desk
+						? await desk.message(args.to, args.text).catch((e) => `Could not post: ${String(e).slice(0, 200)}`)
+						: "Nobody is listening right now; keep working.";
+					return { output: [{ type: "text", text }] };
 				},
 			});
 
@@ -627,6 +649,7 @@ export class Office extends Context.Service<
 					name: "intern",
 					tools: [
 						say,
+						message,
 						emoji,
 						shareFile,
 						handIn,

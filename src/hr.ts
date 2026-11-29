@@ -297,6 +297,35 @@ export class Hr extends Context.Service<
 					pendingHires.delete(key);
 					return gate ? Deferred.succeed(gate, undefined) : Effect.void;
 				});
+			/** Threads and DMs where an intern posted with the message tool, by channel:ts (or channel:dm), so replies reach them. */
+			const elsewhere = new Map<string, number>();
+			/** Messages each intern posted outside their thread this process, to keep one from spamming the workspace. */
+			const sentElsewhere = new Map<number, number>();
+			/** The message tool: posts where `to` points, as the intern, and remembers it so replies come back. */
+			const postElsewhere = (intern: Intern, to: string, text: string) =>
+				Effect.gen(function* () {
+					const sent = sentElsewhere.get(intern.number) ?? 0;
+					if (sent >= 40) return "You have posted 40 messages outside your thread already. Stop and use say.";
+					const link = /archives\/([A-Z0-9]+)(?:\/p(\d{10})(\d{6}))?(?:.*[?&]thread_ts=(\d+\.\d+))?/.exec(to);
+					const id = /^<?[@#]?([CGDU][A-Z0-9]{8,})(?:\|[^>]*)?>?$/.exec(to.trim())?.[1];
+					let channel: string | undefined;
+					let threadTs: string | undefined;
+					if (link) {
+						channel = link[1] as string;
+						threadTs = link[4] ?? (link[2] ? `${link[2]}.${link[3]}` : undefined);
+					} else if (id) channel = id;
+					else channel = yield* slack.findUser(to);
+					if (!channel)
+						return `Nobody in Slack is called "${to}". Use a Slack link, or the person's name as Slack shows it.`;
+					if (channel === intern.channel && threadTs === intern.threadTs) return "That is your own thread. Use say.";
+					const where = yield* slack.send(channel, threadTs, text, personaOf(intern));
+					sentElsewhere.set(intern.number, sent + 1);
+					elsewhere.set(`${where.channel}:${threadTs ?? where.ts}`, intern.number);
+					if (where.channel.startsWith("D")) elsewhere.set(`${where.channel}:dm`, intern.number);
+					yield* Effect.logInfo(`${badge(personaOf(intern))} posted in ${where.channel}:${threadTs ?? where.ts}`);
+					const url = yield* slack.permalink(where.channel, where.ts);
+					return `Posted${url ? `: ${url}` : ""}. Replies there reach you; answer them with message and this link.`;
+				}).pipe(Effect.catch((e) => Effect.succeed(`Could not post there: ${e.message}`)));
 			/** Open waitlist messages, by the one-time code in their buttons. */
 			const waiting = new Map<string, { userId: string; channel: string; ts: string }>();
 			const withSeat = <A, E, R>(work: Effect.Effect<A, E, R>) =>
@@ -669,6 +698,7 @@ export class Hr extends Context.Service<
 				let live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
 				const desk: Tools = {
 					say: (text) => inOrder(post(text)),
+					message: (to, text) => Effect.runPromise(postElsewhere(intern, to, text)),
 					// GitHub events arrive like a thread reply would: between tool calls, or in the mailbox once they've handed in.
 					watch: (request) =>
 						Effect.runPromise(
@@ -1307,6 +1337,30 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 							return;
 						}
 						newRequest = true;
+					}
+				}
+
+				// A reply where an intern posted with the message tool goes to that intern while they're on the clock.
+				const away = elsewhere.get(
+					event.thread_ts
+						? `${event.channel}:${event.thread_ts}`
+						: `${event.channel}:${event.channel_type === "im" ? "dm" : ""}`,
+				);
+				if (away !== undefined) {
+					const intern = Option.getOrUndefined(yield* interns.byNumber(away));
+					if (intern?.status === "working" && (yield* slack.confirm(event))) {
+						const who = yield* slack.userName(user);
+						const url = (yield* slack.permalink(event.channel, event.ts)) ?? event.channel;
+						const note = `[Slack, outside your thread] ${who} replied to your message (${url}):\n${text}\n(Answer with the message tool and that link, if it needs an answer.)`;
+						const mailbox = lingering.get(intern.number);
+						if (mailbox)
+							yield* Queue.offer(
+								mailbox,
+								`${note}\nYou're still here after handing in: do what it needs, then call hand_in again.`,
+							);
+						else if (!(yield* office.steer(intern.conversationId, note))) return;
+						yield* slack.react(event.channel, event.ts, "eyes");
+						return;
 					}
 				}
 

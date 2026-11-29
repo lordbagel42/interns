@@ -73,6 +73,18 @@ export class Slack extends Context.Service<
 		 */
 		confirm(event: MessageEvent): Effect.Effect<boolean>;
 		userName(id: string): Effect.Effect<string>;
+		/** A workspace member's user ID by display name, real name or handle; undefined when nobody matches. */
+		findUser(name: string): Effect.Effect<string | undefined>;
+		/**
+		 * Posts anywhere: in a thread when `threadTs` is given, at the top of a channel otherwise, or in the bot's DM with
+		 * a person when `channel` is their user ID. Returns where the message landed.
+		 */
+		send(
+			channel: string,
+			threadTs: string | undefined,
+			text: string,
+			persona?: Persona,
+		): Effect.Effect<{ channel: string; ts: string }, SlackError>;
 		permalink(channel: string, ts: string): Effect.Effect<string | undefined>;
 		/**
 		 * Posts a file in a thread from an intern. Images go up privately and are shown in a message as the intern; Slack
@@ -131,6 +143,26 @@ export class Slack extends Context.Service<
 							Effect.tap((name) => Effect.sync(() => names.set(id, name))),
 							Effect.orElseSucceed(() => id),
 						);
+
+			/** Every member by lowercased names, refreshed at most every 10 minutes. */
+			let members: { at: number; byName: Map<string, string> } = { at: 0, byName: new Map() };
+			const findUser = (name: string) =>
+				Effect.gen(function* () {
+					if (Date.now() - members.at > 600_000) {
+						const byName = new Map<string, string>();
+						let cursor: string | undefined;
+						do {
+							const page = yield* call("users.list", () => web.users.list({ limit: 200, cursor }));
+							for (const u of page.members ?? [])
+								if (u.id && !u.deleted)
+									for (const n of [u.profile?.display_name, u.real_name, u.name])
+										if (n) byName.set(n.toLowerCase(), u.id);
+							cursor = page.response_metadata?.next_cursor || undefined;
+						} while (cursor);
+						members = { at: Date.now(), byName };
+					}
+					return members.byName.get(name.trim().replace(/^@/, "").toLowerCase());
+				}).pipe(Effect.orElseSucceed(() => undefined));
 
 			// Slack shows mentions as <@U123>; the model reads names better.
 			const humanize = (text: string) =>
@@ -194,6 +226,17 @@ export class Slack extends Context.Service<
 							...as(persona),
 						}),
 					).pipe(Effect.map((r) => r.ts ?? "")),
+				findUser,
+				send: (channel, threadTs, text, persona) =>
+					call("chat.postMessage", () =>
+						web.chat.postMessage({
+							channel,
+							...(threadTs ? { thread_ts: threadTs } : {}),
+							text,
+							unfurl_links: false,
+							...as(persona),
+						}),
+					).pipe(Effect.map((r) => ({ channel: r.channel ?? channel, ts: r.ts ?? "" }))),
 				postBlocks: (channel, threadTs, text, blocks, persona) =>
 					call("chat.postMessage", () =>
 						web.chat.postMessage({
