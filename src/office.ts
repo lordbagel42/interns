@@ -413,6 +413,14 @@ export class Office extends Context.Service<
 							.catch(() => {});
 						// Nothing here waits for each other, and each is a round trip to the Sprite.
 						await Promise.all([
+							// Service logs outlive a restore: an intern who creates a service named like an earlier occupant's
+							// would read that one's old "ready" lines as their own. Only Postgres and Redis come with the desk.
+							client
+								.sprite(name)
+								.execFile("bash", [
+									"-c",
+									"cd /.sprite/logs/services && sudo find . -maxdepth 1 -type f ! -name postgres.log ! -name redis.log -delete; true",
+								]),
 							// Desks set up before demos went public are still private.
 							client.updateURLSettings(name, { auth: "public" }),
 							// The OpenUI files come from this deploy rather than the checkpoint, so every desk has the current ones.
