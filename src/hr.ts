@@ -40,6 +40,8 @@ import { toolTitle } from "./timeline.ts";
 
 /** raygen's Slack user ID: their BUGREPORT in an intern's thread files a bug report. */
 const MAINTAINER = "U08R4KDL6UF";
+/** BUGREPORT works for raygen plus anyone in BUGREPORT_USERS; "maintainer" below means either. */
+const canBugreport = (user: string, extra: ReadonlyArray<string>) => user === MAINTAINER || extra.includes(user);
 
 /** HR's wording at the start of each stint's assignment; steers are inputs too, so the timeline is split on this. */
 const STINT_START = /What HR understood the task to be|You've been rehired/;
@@ -154,7 +156,7 @@ export class Hr extends Context.Service<
 	static readonly layer = Layer.effect(
 		Hr,
 		Effect.gen(function* () {
-			const { maxInterns, publicUrl, feedbackUrl } = yield* AppConfig;
+			const { maxInterns, publicUrl, feedbackUrl, bugreportUsers } = yield* AppConfig;
 			const watchUrl = (i: Intern) => `${publicUrl}/interns/${i.viewKey}`;
 			const slack = yield* Slack;
 			const office = yield* Office;
@@ -843,16 +845,17 @@ export class Hr extends Context.Service<
 				let newRequest = false;
 				if (event.thread_ts) {
 					const current = yield* interns.byThread(event.channel, event.thread_ts);
-					// raygen's BUGREPORT in an intern's thread is a bug report about Intern HR itself, not a message to the intern.
-					if (Option.isSome(current) && user === MAINTAINER && /\bBUGREPORT\b/.test(text)) {
+					// A maintainer's BUGREPORT in an intern's thread is a bug report about Intern HR itself, not a message to the intern.
+					if (Option.isSome(current) && canBugreport(user, bugreportUsers) && /\bBUGREPORT\b/.test(text)) {
 						if (!(yield* slack.confirm(event))) return;
 						const lines = yield* slack.context(event.channel, event.thread_ts);
-						// Everything after the keyword is raygen's instructions for whoever fixes it.
+						// Everything after the keyword is the reporter's instructions for whoever fixes it.
 						const note = text.replace(/\bBUGREPORT\b:?/g, "").trim();
+						const who = yield* slack.userName(user);
 						const id = yield* report(
 							current.value,
 							{
-								title: `BUGREPORT from raygen${note ? `: ${note.split("\n")[0]?.slice(0, 150)}` : ""}`,
+								title: `BUGREPORT from ${who}${note ? `: ${note.split("\n")[0]?.slice(0, 150)}` : ""}`,
 								details: `The intern's Slack thread, oldest first:\n${transcript(lines.slice(-40))}`,
 							},
 							"bugreport",
