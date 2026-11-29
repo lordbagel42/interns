@@ -7,6 +7,7 @@ import { Memory } from "./memory.ts";
 import { type HandIn, type Issue, Office, type RunOutcome, type Desk as Tools } from "./office.ts";
 import {
 	badge,
+	badgeCard,
 	EMOJI,
 	firing,
 	hello,
@@ -569,11 +570,25 @@ export class Hr extends Context.Service<
 					viewKey: randomUUID().replaceAll("-", ""),
 				};
 				yield* interns.insert(intern);
+				// The "badge printing" message turns into the printed badge.
 				if (welcomeTs)
-					yield* slack.update(event.channel, welcomeTs, welcome, [
-						{ type: "section", text: { type: "mrkdwn", text: welcome } },
-						watchLink(watchUrl(intern), persona.name),
-					]);
+					yield* slack
+						.card(
+							event.channel,
+							threadTs,
+							badgeCard(persona, { supervisor: requester, desk: sprite, watchUrl: watchUrl(intern), rehires: 0 }),
+							undefined,
+							welcomeTs,
+						)
+						.pipe(
+							Effect.tapError((e) => Effect.logWarning(`could not print a badge: ${e.message}`)),
+							Effect.catch(() =>
+								slack.update(event.channel, welcomeTs, welcome, [
+									{ type: "section", text: { type: "mrkdwn", text: welcome } },
+									watchLink(watchUrl(intern), persona.name),
+								]),
+							),
+						);
 				yield* Effect.logInfo(`hired ${badge(persona)} in ${sprite}`);
 				yield* slack.post(event.channel, threadTs, hello(persona), persona).pipe(Effect.ignore);
 				yield* memory.remember(
@@ -594,12 +609,12 @@ export class Hr extends Context.Service<
 			) {
 				const p = personaOf(former);
 				const welcome = `Re-onboarding ${badge(p)}. Please hold.`;
-				yield* slack
+				const welcomeTs = yield* slack
 					.postBlocks(event.channel, threadTs, welcome, [
 						{ type: "section", text: { type: "mrkdwn", text: welcome } },
 						watchLink(watchUrl(former), p.name),
 					])
-					.pipe(Effect.ignore);
+					.pipe(Effect.orElseSucceed(() => ""));
 				// Claim them first, so nobody hands their desk to someone else meanwhile.
 				yield* interns.update(former.number, { status: "working" });
 				// A fired intern whose desk nobody has taken since (or who still has a pre-desk Sprite) picks up where they left off.
@@ -633,6 +648,25 @@ export class Hr extends Context.Service<
 					requester,
 					rehires: former.rehires + 1,
 				});
+				// Their old badge stopped working when they were fired; HR reissues it once they have a desk.
+				if (welcomeTs)
+					yield* slack
+						.card(
+							event.channel,
+							threadTs,
+							badgeCard(p, {
+								supervisor: requester,
+								desk: sprite,
+								watchUrl: watchUrl(former),
+								rehires: former.rehires + 1,
+							}),
+							undefined,
+							welcomeTs,
+						)
+						.pipe(
+							Effect.tapError((e) => Effect.logWarning(`could not reissue a badge: ${e.message}`)),
+							Effect.ignore,
+						);
 				yield* slack.post(event.channel, threadTs, welcomeBack(p), p).pipe(Effect.ignore);
 				const lines = yield* slack.context(event.channel, event.thread_ts);
 				const input = `You've been rehired! ${retired ? "Your old computer was wiped while you were gone, so this one is fresh; you still remember last time." : "Your files from last time are still on your computer."}\n\n${assignment(requester, request, request || "Whatever they ask in the conversation below.", lines)}`;

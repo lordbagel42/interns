@@ -87,10 +87,17 @@ export class Slack extends Context.Service<
 			persona: Persona,
 		): Effect.Effect<void, SlackError>;
 		/**
-		 * Posts an interactive OpenUI card, compiled from an OpenUI Lang program to Block Kit, as an intern. Fails with the
-		 * program's errors, without posting, when it doesn't parse.
+		 * Posts an interactive OpenUI card, compiled from an OpenUI Lang program to Block Kit, as an intern when `persona` is
+		 * given, otherwise as HR; with `replace`, the card takes over that message instead. Fails with the program's
+		 * errors, without posting, when it doesn't parse.
 		 */
-		card(channel: string, threadTs: string, program: string, persona: Persona): Effect.Effect<string, SlackError>;
+		card(
+			channel: string,
+			threadTs: string,
+			program: string,
+			persona?: Persona,
+			replace?: string,
+		): Effect.Effect<string, SlackError>;
 		/** A click, input change or form submit on a card: re-renders it in place. Ignores anything that isn't a card's. */
 		interact(payload: unknown): Effect.Effect<void>;
 	}
@@ -290,7 +297,7 @@ export class Slack extends Context.Service<
 						Effect.map((r) => r.permalink),
 						Effect.orElseSucceed(() => undefined),
 					),
-				card: (channel, threadTs, fenced, persona) =>
+				card: (channel, threadTs, fenced, persona, replace) =>
 					Effect.gen(function* () {
 						const program = fenced.trim().replace(/^```[\w-]*\n([\s\S]*?)\n```$/, "$1");
 						const parsed = parser.parse(program);
@@ -303,8 +310,11 @@ export class Slack extends Context.Service<
 						// The card posts in the intern's name, like everything else they say.
 						const client = {
 							chat: {
+								// streamCard posts a placeholder, then renders into it; a message to replace is that placeholder.
 								postMessage: (args: object) =>
-									web.chat.postMessage({ ...args, unfurl_links: false, ...as(persona) } as never),
+									replace
+										? Promise.resolve({ ts: replace })
+										: web.chat.postMessage({ ...args, unfurl_links: false, ...as(persona) } as never),
 								update: (args: object) => web.chat.update(args as never),
 								delete: (args: object) => web.chat.delete(args as never),
 							},
