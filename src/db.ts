@@ -43,6 +43,16 @@ export const personaOf = (i: Intern): Persona => ({
 
 const decodeRows = Schema.decodeUnknownEffect(Schema.Array(Intern));
 
+/** A reusable intern Sprite. Set up once, checkpointed as `golden`, and restored to it for each new occupant. */
+export const Desk = Schema.Struct({
+	name: Schema.String,
+	golden: Schema.String,
+	/** The intern at this desk now, or the fired one whose files are still on it. */
+	occupant: Schema.NullOr(Schema.Int),
+});
+export type Desk = typeof Desk.Type;
+const decodeDesks = Schema.decodeUnknownEffect(Schema.Array(Desk));
+
 export class Interns extends Context.Service<
 	Interns,
 	{
@@ -54,8 +64,10 @@ export class Interns extends Context.Service<
 		byViewKey(key: string): Effect.Effect<Option.Option<Intern>>;
 		byName(name: string): Effect.Effect<ReadonlyArray<Intern>>;
 		readonly working: Effect.Effect<ReadonlyArray<Intern>>;
-		/** The intern fired longest ago who still has a Sprite: the first to go when a desk is needed. */
-		readonly oldestFired: Effect.Effect<Option.Option<Intern>>;
+		/** Fired interns still on a Sprite of their own from before desks existed. */
+		readonly legacyFired: Effect.Effect<ReadonlyArray<Intern>>;
+		readonly desks: Effect.Effect<ReadonlyArray<Desk>>;
+		saveDesk(desk: Desk): Effect.Effect<void>;
 		readonly all: Effect.Effect<ReadonlyArray<Intern>>;
 		update(number: number, patch: Partial<Intern>): Effect.Effect<void>;
 		/** Marks an event ID as seen; false if it was already. Slack retries deliveries. */
@@ -88,7 +100,15 @@ export class Interns extends Context.Service<
 				byViewKey: (key) => one(sql`SELECT * FROM interns WHERE viewKey = ${key}`),
 				byName: (name) => rows(sql`SELECT * FROM interns WHERE lower(name) = lower(${name}) ORDER BY hiredAt DESC`),
 				working: rows(sql`SELECT * FROM interns WHERE status = 'working'`),
-				oldestFired: one(sql`SELECT * FROM interns WHERE status = 'fired' ORDER BY firedAt ASC LIMIT 1`),
+				legacyFired: rows(
+					sql`SELECT * FROM interns WHERE status = 'fired' AND sprite NOT LIKE 'intern-desk-%' ORDER BY firedAt ASC`,
+				),
+				desks: sql`SELECT * FROM desks ORDER BY name`.pipe(Effect.flatMap(decodeDesks), Effect.orDie),
+				saveDesk: (desk) =>
+					sql`INSERT INTO desks ${sql.insert(desk)} ON CONFLICT (name) DO UPDATE SET golden = excluded.golden, occupant = excluded.occupant`.pipe(
+						Effect.asVoid,
+						Effect.orDie,
+					),
 				all: rows(sql`SELECT * FROM interns ORDER BY hiredAt DESC`),
 				update: (number, patch) =>
 					sql`UPDATE interns SET ${sql.update(patch)} WHERE number = ${number}`.pipe(Effect.asVoid, Effect.orDie),
@@ -137,6 +157,10 @@ const Migrations = SqliteMigrator.layer({
 			yield* sql`ALTER TABLE interns ADD COLUMN viewKey TEXT NOT NULL DEFAULT ''`;
 			yield* sql`UPDATE interns SET viewKey = lower(hex(randomblob(16)))`;
 			yield* sql`CREATE UNIQUE INDEX interns_view_key ON interns (viewKey)`;
+		}),
+		"0003_desks": Effect.gen(function* () {
+			const sql = yield* SqlClient.SqlClient;
+			yield* sql`CREATE TABLE desks (name TEXT PRIMARY KEY, golden TEXT NOT NULL, occupant INTEGER)`;
 		}),
 	}),
 });

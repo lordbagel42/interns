@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { Cause, Context, Effect, Fiber, Layer, Option, Ref, Schedule, Schema, Semaphore } from "effect";
+import { type Cause, Context, Effect, Fiber, Layer, Option, Ref, Schedule, Schema, Semaphore } from "effect";
 import { AppConfig } from "./config.ts";
-import { type Intern, Interns, personaOf } from "./db.ts";
+import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
 import { Llm } from "./llm.ts";
-import { type HandIn, type NoDesk, Office, type OfficeError, type RunOutcome } from "./office.ts";
+import { type HandIn, Office, type RunOutcome } from "./office.ts";
 import {
 	badge,
 	EMOJI,
@@ -16,7 +16,6 @@ import {
 	type Persona,
 	QUIRKS,
 	SCHOOLS,
-	spriteName,
 	welcomeBack,
 } from "./persona.ts";
 import { planBlocks, watchLink } from "./progress.ts";
@@ -58,7 +57,7 @@ Someone in Slack hired you to do one task. You have your own Linux computer, a F
 
 Match the conversation's tone and style. Mirror its formality, message length, capitalization, punctuation and emoji use in everything you post. If they write terse lowercase, write terse lowercase; if they are formal, be formal.
 
-Your computer is still being set up when you start. In the background it is installing Postgres (running as a service on 127.0.0.1; psql works with no password, and PGHOST, DATABASE_URL and REDIS_URL are set), Redis, pnpm, ripgrep, fd, ffmpeg, ImageMagick, and Playwright with Chromium for screenshots. That takes about four minutes: ~/.intern-ready appears when it's done, and /tmp/provision.log shows progress. Don't install those yourself; if you need one, start on other parts of the task and check back. apt already points at a mirror that works here (archive.ubuntu.com is unreachable from Sprites).
+Your computer comes ready with Postgres (running as a service; psql works with no password, and apps can use postgres://sprite@127.0.0.1/sprite), Redis (redis://127.0.0.1:6379), pnpm, ripgrep, fd, ffmpeg, ImageMagick, and a headless browser: agent-browser (run "agent-browser --help") and Playwright with Chromium, for screenshots and clicking around web pages, on top of Ruby, Python with uv, Node, Bun, Deno, Go, Rust and Java. Use them instead of installing your own. apt points at a mirror that works here (archive.ubuntu.com is unreachable from Sprites).
 
 You're working inside a live Slack thread. While you work, anyone in the thread can reply: the person who hired you, or someone else who wandered in. HR passes each reply to you as a message starting with "[Slack]" and the person's name. Treat those as real people talking to you right now, not as new tasks from HR:
 - A question ("what model is it?", "how's it going?") gets a short answer with "say", then you keep working.
@@ -122,38 +121,89 @@ export class Hr extends Context.Service<
 					),
 				);
 
+			const deskNames = Array.from({ length: maxInterns }, (_, i) => `intern-desk-${i + 1}`);
+			const deskLock = yield* Semaphore.make(1);
+
 			/**
-			 * Runs `open` (anything that creates a Sprite). When the plan's Sprite limit is reached, retires the intern fired
-			 * longest ago to free a desk and tries again, until it works or only working interns are left.
+			 * Takes a desk for intern `number`: an empty one, or else the one whose occupant was fired longest ago, who retires
+			 * and loses their files. Never someone who is working. Waits while every desk is busy or still being set up, and
+			 * runs `onWait` once if it has to.
 			 */
-			const makeRoom = <A>(open: Effect.Effect<A, OfficeError | NoDesk>): Effect.Effect<A, OfficeError | NoDesk> =>
-				open.pipe(
-					Effect.catchTag("NoDesk", (full) =>
+			const claimDesk = Effect.fn("Hr.claimDesk")(function* (number: number, onWait: Effect.Effect<void>) {
+				let waited = false;
+				while (true) {
+					const claimed = yield* deskLock.withPermits(1)(
 						Effect.gen(function* () {
-							const oldest = yield* interns.oldestFired;
-							if (Option.isNone(oldest)) return yield* Effect.fail(full);
-							yield* office.retire(oldest.value.sprite);
-							yield* interns.update(oldest.value.number, { status: "retired" });
-							yield* Effect.logInfo(`retired ${badge(personaOf(oldest.value))} to free a desk`);
-							return yield* makeRoom(open);
+							const desks = yield* interns.desks;
+							const people = new Map((yield* interns.all).map((i) => [i.number, i]));
+							const at = (d: Desk) => (d.occupant === null ? undefined : people.get(d.occupant));
+							const free = desks.filter((d) => at(d)?.status !== "working");
+							const pick =
+								free.find((d) => at(d) === undefined) ??
+								free.toSorted((x, y) => (at(x)?.firedAt ?? 0) - (at(y)?.firedAt ?? 0))[0];
+							if (!pick) return undefined;
+							const previous = at(pick);
+							if (previous && previous.number !== number) {
+								yield* interns.update(previous.number, { status: "retired" });
+								yield* Effect.logInfo(`${badge(personaOf(previous))} retired; ${pick.name} goes to #${number}`);
+							}
+							yield* interns.saveDesk({ ...pick, occupant: number });
+							return pick;
 						}),
-					),
-				);
+					);
+					if (claimed) return claimed;
+					if (!waited) yield* onWait;
+					waited = true;
+					yield* Effect.sleep("3 seconds");
+				}
+			});
+
+			/**
+			 * Makes sure every desk exists: creates the missing ones, installs the dev tools, and checkpoints them as golden.
+			 * Sprites left over from before desks existed make room as their interns get fired.
+			 */
+			const furnish = Effect.forEach(
+				deskNames,
+				(name) =>
+					Effect.gen(function* () {
+						if ((yield* interns.desks).some((d) => d.name === name)) return;
+						while (true) {
+							yield* Effect.logInfo(`setting up ${name}`);
+							const golden = yield* office.setUpDesk(name).pipe(
+								Effect.catchTag("NoDesk", () =>
+									deskLock.withPermits(1)(
+										Effect.gen(function* () {
+											const [legacy] = yield* interns.legacyFired;
+											if (!legacy) return yield* Effect.sleep("30 seconds");
+											yield* office.destroy(legacy.sprite).pipe(Effect.ignore);
+											yield* interns.update(legacy.number, { status: "retired" });
+											yield* Effect.logInfo(`retired ${badge(personaOf(legacy))} to make room for ${name}`);
+										}),
+									),
+								),
+								Effect.catchTag("OfficeError", (e) =>
+									Effect.logError(`setting up ${name} failed: ${e.message}`).pipe(
+										Effect.andThen(Effect.sleep("30 seconds")),
+									),
+								),
+							);
+							if (golden) {
+								yield* interns.saveDesk({ name, golden, occupant: null });
+								yield* Effect.logInfo(`${name} is ready (golden ${golden})`);
+								return;
+							}
+						}
+					}),
+				{ concurrency: "unbounded", discard: true },
+			);
 
 			/** Tells the thread a hire or rehire fell through, without Fly's or anyone's raw error text. */
 			const onboardingFailed = (channel: string, threadTs: string) =>
 				Effect.tapCause((cause: Cause.Cause<unknown>) =>
 					Effect.gen(function* () {
 						yield* Effect.logError("onboarding failed", cause);
-						const full = (Cause.squash(cause) as { _tag?: string })._tag === "NoDesk";
 						yield* slack
-							.post(
-								channel,
-								threadTs,
-								full
-									? "Every desk is taken by an intern who's still on the clock. Try again once one of them gets fired."
-									: "HR lost the paperwork and couldn't onboard an intern. Try again in a minute.",
-							)
+							.post(channel, threadTs, "HR lost the paperwork and couldn't onboard an intern. Try again in a minute.")
 							.pipe(Effect.ignore);
 					}),
 				);
@@ -180,10 +230,7 @@ export class Hr extends Context.Service<
 					: firing(p, mood);
 				yield* slack.post(intern.channel, intern.threadTs, pinkSlip).pipe(Effect.ignore);
 				yield* slack.post(intern.channel, intern.threadTs, `_${lastWords}_`, p).pipe(Effect.ignore);
-				const networkPolicy = yield* office.fire(intern.sprite).pipe(
-					Effect.tapError((e) => Effect.logError(`could not freeze ${intern.sprite}: ${e.message}`)),
-					Effect.orElseSucceed(() => intern.networkPolicy),
-				);
+				yield* office.fire(intern.sprite);
 				const now = Date.now();
 				yield* interns.update(intern.number, {
 					status: "fired",
@@ -192,7 +239,6 @@ export class Hr extends Context.Service<
 					mood,
 					lastWords,
 					jobTitle: work?.jobTitle ?? intern.jobTitle ?? "Did something, probably",
-					networkPolicy,
 				});
 				yield* Effect.logInfo(`fired ${badge(p)} after ${((now - stintStart) / 1000).toFixed(1)}s (${mood})`);
 			});
@@ -334,7 +380,7 @@ export class Hr extends Context.Service<
 				task: string,
 			) {
 				const welcome = onboarding();
-				const desk = yield* slack.post(event.channel, threadTs, welcome).pipe(Effect.orElseSucceed(() => ""));
+				const welcomeTs = yield* slack.post(event.channel, threadTs, welcome).pipe(Effect.orElseSucceed(() => ""));
 				const lines = yield* slack.context(event.channel, event.thread_ts);
 				const number = yield* Ref.updateAndGet(lastNumber, (n) => n + 1);
 				const persona = yield* llm
@@ -347,8 +393,13 @@ export class Hr extends Context.Service<
 						Effect.map((invented) => inventedPersona(number, invented)),
 						Effect.orElseSucceed(() => newPersona(number)),
 					);
-				const sprite = spriteName(persona);
-				const conversationId = yield* makeRoom(office.hire(sprite, instructions(persona)));
+				const desk = yield* claimDesk(
+					number,
+					slack.post(event.channel, threadTs, "Desks are still being set up. Hang tight.").pipe(Effect.ignore),
+				);
+				yield* office.resetDesk(desk.name, desk.golden);
+				const sprite = desk.name;
+				const conversationId = yield* office.hire(sprite, instructions(persona));
 				const intern: Intern = {
 					...persona,
 					sprite,
@@ -368,8 +419,8 @@ export class Hr extends Context.Service<
 					viewKey: randomUUID().replaceAll("-", ""),
 				};
 				yield* interns.insert(intern);
-				if (desk)
-					yield* slack.update(event.channel, desk, welcome, [
+				if (welcomeTs)
+					yield* slack.update(event.channel, welcomeTs, welcome, [
 						{ type: "section", text: { type: "mrkdwn", text: welcome } },
 						watchLink(watchUrl(intern), persona.name),
 					]);
@@ -393,19 +444,31 @@ export class Hr extends Context.Service<
 						watchLink(watchUrl(former), p.name),
 					])
 					.pipe(Effect.ignore);
-				// Claim them first, so nobody retires them while their desk is being set up.
+				// Claim them first, so nobody hands their desk to someone else meanwhile.
 				yield* interns.update(former.number, { status: "working" });
-				const retired = former.status === "retired";
-				if (retired) yield* makeRoom(office.reopen(former.sprite));
-				yield* office.rehire(former.sprite, former.networkPolicy);
+				// A fired intern whose desk nobody has taken since (or who still has a pre-desk Sprite) picks up where they left off.
+				const desk = (yield* interns.desks).find((d) => d.name === former.sprite);
+				const retired = former.status !== "fired" || (desk !== undefined && desk.occupant !== former.number);
+				let sprite = former.sprite;
+				if (retired) {
+					const fresh = yield* claimDesk(
+						former.number,
+						slack.post(event.channel, threadTs, "Every desk is taken. Waiting for one to free up.").pipe(Effect.ignore),
+					);
+					yield* office.resetDesk(fresh.name, fresh.golden);
+					yield* office.move(former.conversationId, fresh.name);
+					sprite = fresh.name;
+				}
 				const intern: Intern = {
 					...former,
+					sprite,
 					status: "working",
 					channel: event.channel,
 					threadTs,
 					requester,
 				};
 				yield* interns.update(former.number, {
+					sprite,
 					status: "working",
 					channel: event.channel,
 					threadTs,
@@ -537,6 +600,10 @@ export class Hr extends Context.Service<
 					),
 				// Pi Durable resumes every interrupted run on its own; HR only has to sit back down next to each one.
 				recover: Effect.gen(function* () {
+					yield* furnish.pipe(
+						Effect.catchCause((cause) => Effect.logError("setting up desks failed", cause)),
+						Effect.forkDetach(),
+					);
 					for (const intern of yield* interns.working) {
 						yield* Effect.logInfo(`rejoining ${badge(personaOf(intern))} after a restart`);
 						yield* withSeat(shift(intern, undefined)).pipe(

@@ -109,16 +109,6 @@ export const inventedPersona = (
 
 export const badge = (p: Persona) => `${p.name} (Intern #${p.number.toLocaleString("en-US")})`;
 
-/** Sprite names allow lowercase letters, digits and dashes. */
-export const spriteName = (p: Persona) =>
-	`intern-${
-		p.name
-			.normalize("NFKD")
-			.toLowerCase()
-			.replace(/[^a-z0-9]+/g, "-")
-			.replace(/^-+|-+$/g, "") || "intern"
-	}-${p.number}`;
-
 export const hello = (p: Persona) =>
 	pick([
 		`hi!! i'm ${p.name}, intern #${p.number.toLocaleString("en-US")}, and this is my FIRST DAY :${p.emoji}:`,

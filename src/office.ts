@@ -77,13 +77,19 @@ const SpriteDoc = defineDoc<{ name: string | null }>({
 export class Office extends Context.Service<
 	Office,
 	{
-		/** Creates the intern's Sprite and its conversation. Returns the conversation ID. */
-		hire(sprite: string, instructions: string): Effect.Effect<number, OfficeError | NoDesk>;
-		/** Gives a retired intern a fresh Sprite under its old name. Its conversation, and so its memory, is untouched. */
-		reopen(sprite: string): Effect.Effect<void, OfficeError | NoDesk>;
-		/** Deletes a fired intern's Sprite for good, freeing a desk. */
-		retire(sprite: string): Effect.Effect<void, OfficeError>;
-		/** Runs one task to the end. `desk` receives the intern's status lines and hand-in. */
+		/**
+		 * Creates a desk Sprite, installs the dev tools on it, and checkpoints it. Returns the golden checkpoint ID. Takes a
+		 * few minutes.
+		 */
+		setUpDesk(sprite: string): Effect.Effect<string, OfficeError | NoDesk>;
+		/** Rolls a desk back to its golden checkpoint, wiping the last occupant's files, and waits until it's usable. */
+		resetDesk(sprite: string, golden: string): Effect.Effect<void, OfficeError>;
+		/** Deletes a Sprite for good. */
+		destroy(sprite: string): Effect.Effect<void, OfficeError>;
+		/** Starts a new intern's conversation, working at `sprite`. Returns the conversation ID. */
+		hire(sprite: string, instructions: string): Effect.Effect<number, OfficeError>;
+		/** Moves an intern's tools to another Sprite, for a rehire at a different desk. */
+		move(conversationId: number, sprite: string): Effect.Effect<void, OfficeError>;
 		/**
 		 * Runs one task to the end. `desk` receives the intern's status lines and hand-in. Without `input`, it rejoins the
 		 * run Pi Durable resumed after a restart and waits for it to finish.
@@ -97,10 +103,8 @@ export class Office extends Context.Service<
 		steer(conversationId: number, text: string): Effect.Effect<boolean>;
 		/** Replaces the intern's standing instructions, e.g. a new style brief on rehire. */
 		brief(conversationId: number, instructions: string): Effect.Effect<void, OfficeError>;
-		/** Checkpoints the Sprite, revokes its network, and releases its daemon so it can go cold. Returns the old policy. */
-		fire(sprite: string): Effect.Effect<string, OfficeError>;
-		/** Gives the badge back: restores the network policy saved at firing. */
-		rehire(sprite: string, policy: string | null): Effect.Effect<void, OfficeError>;
+		/** Lets go of the Sprite's connection so it can sleep. Its files stay until the desk goes to someone else. */
+		fire(sprite: string): Effect.Effect<void>;
 	}
 >()("interns/Office") {
 	static readonly layer = Layer.effect(
@@ -206,69 +210,92 @@ export class Office extends Context.Service<
 					return c;
 				});
 
-			/** Starts the setup script in the background and returns at once; the intern starts working meanwhile. */
-			const provision = (name: string) =>
-				client
-					.sprite(name)
-					.execFileHTTP(
-						"bash",
-						[
-							"-c",
-							"cat > /tmp/provision.sh && chmod +x /tmp/provision.sh && (setsid nohup /tmp/provision.sh > /tmp/provision.log 2>&1 &)",
-						],
-						{ input: PROVISION },
-					);
-			const createSprite = (name: string) =>
-				Effect.tryPromise({
-					try: async () => {
-						await client.createSprite(name, {
-							// The bash tool's shells don't read ~/.bashrc, so the database settings also live on the Sprite.
-							environment: {
-								PGHOST: "127.0.0.1",
-								PGUSER: "sprite",
-								DATABASE_URL: "postgres://sprite@127.0.0.1/sprite",
-								REDIS_URL: "redis://127.0.0.1:6379",
-							},
-						});
-						await provision(name);
-					},
-					catch: (e) =>
-						isSpriteLimit(e)
-							? new NoDesk({ message: String(e) })
-							: new OfficeError({ op: "createSprite", message: String(e) }),
-				});
+			const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+			/** Polls `file args` until it exits 0, for up to `seconds`. */
+			const until = async (sprite: string, seconds: number, file: string, args: string[]) => {
+				for (let i = 0; i < seconds; i++) {
+					if (
+						await client
+							.sprite(sprite)
+							.execFile(file, args)
+							.then(
+								() => true,
+								() => false,
+							)
+					)
+						return;
+					await sleep(1000);
+				}
+				throw new Error(`${sprite}: ${file} ${args.join(" ")} never succeeded`);
+			};
 
 			return Office.of({
-				hire: (sprite, instructions) =>
-					createSprite(sprite).pipe(
-						Effect.andThen(
-							op("hire", async () => {
-								const c = await harness.createConversation(
-									{
-										ownership: { kind: "ownerless" },
-										agent: {
-											model: { provider: PROVIDER, modelId: llm.modelId },
-											instructions,
-											maxTurns: 40,
-										},
-										init: async (tx, id) => {
-											(await tx.doc(SpriteDoc, id)).name = sprite;
-										},
-									},
-									context,
-								);
-								return c.id as number;
-							}),
-						),
-					),
-				reopen: (sprite) => Effect.asVoid(createSprite(sprite)),
-				retire: (name) =>
-					op("retire", async () => {
+				setUpDesk: (name) =>
+					Effect.tryPromise({
+						try: async () => {
+							await client.deleteSprite(name).catch(() => {});
+							await client.createSprite(name);
+							const sprite = client.sprite(name);
+							await sprite.execFileHTTP(
+								"bash",
+								[
+									"-c",
+									"cat > /tmp/provision.sh && chmod +x /tmp/provision.sh && (setsid nohup /tmp/provision.sh > /tmp/provision.log 2>&1 &)",
+								],
+								{ input: PROVISION },
+							);
+							await until(name, 900, "test", ["-f", "/home/sprite/.intern-ready"]);
+							await (await sprite.createCheckpoint("golden")).processAll(() => {});
+							const golden = (await sprite.listCheckpoints()).find((c) => c.comment === "golden");
+							if (!golden) throw new Error(`${name}: golden checkpoint missing`);
+							return golden.id;
+						},
+						catch: (e) =>
+							isSpriteLimit(e)
+								? new NoDesk({ message: String(e) })
+								: new OfficeError({ op: "setUpDesk", message: String(e) }),
+					}),
+				resetDesk: (name, golden) =>
+					op("resetDesk", async () => {
+						sprites.release(name);
+						await (await client.sprite(name).restoreCheckpoint(golden)).processAll(() => {});
+						await until(name, 90, "pg_isready", ["-q"]);
+					}),
+				destroy: (name) =>
+					op("destroy", async () => {
 						sprites.release(name);
 						await client.deleteSprite(name).catch((e) => {
 							if (!/not.?found|404/i.test(String(e))) throw e;
 						});
 					}),
+				hire: (sprite, instructions) =>
+					op("hire", async () => {
+						const c = await harness.createConversation(
+							{
+								ownership: { kind: "ownerless" },
+								agent: {
+									model: { provider: PROVIDER, modelId: llm.modelId },
+									instructions,
+									maxTurns: 40,
+								},
+								init: async (tx, id) => {
+									(await tx.doc(SpriteDoc, id)).name = sprite;
+								},
+							},
+							context,
+						);
+						return c.id as number;
+					}),
+				move: (conversationId, sprite) =>
+					conversation(conversationId).pipe(
+						Effect.flatMap((c) =>
+							op("move", () =>
+								c.commit(async (tx) => {
+									(await tx.doc(SpriteDoc, c.id)).name = sprite;
+								}, context),
+							),
+						),
+					),
 				work: (conversationId, input, desk) =>
 					Effect.gen(function* () {
 						const c = yield* conversation(conversationId);
@@ -336,29 +363,7 @@ export class Office extends Context.Service<
 						Effect.flatMap((c) => op("brief", () => c.configure({ instructions }, context))),
 						Effect.asVoid,
 					),
-				fire: (name) =>
-					op("fire", async () => {
-						const sprite = client.sprite(name);
-						const policy = await sprite.getNetworkPolicy();
-						// A quick task can end before setup does; freezing mid-apt would leave a broken computer for a rehire.
-						for (let i = 0; i < 60; i++) {
-							const running = await sprite.execFile("pgrep", ["-f", "bash /tmp/provision.sh"]).then(
-								() => true,
-								() => false,
-							);
-							if (!running) break;
-							await new Promise((r) => setTimeout(r, 5000));
-						}
-						const checkpoint = await sprite.createCheckpoint("fired");
-						await checkpoint.processAll(() => {});
-						sprites.release(name);
-						return JSON.stringify(policy);
-					}),
-				rehire: (name, policy) =>
-					op("rehire", () =>
-						// A fresh Sprite starts with no rules, which means unrestricted; put back exactly what it had.
-						client.sprite(name).updateNetworkPolicy(policy ? JSON.parse(policy) : { rules: [] }),
-					),
+				fire: (name) => Effect.sync(() => sprites.release(name)),
 			});
 		}),
 	);
