@@ -9,6 +9,17 @@
 - Run `pnpm format` to fix Biome's formatting and import order.
 - Do not turn off a lint rule, raise a limit, or add an ignore comment to make CI pass. Fix the code. Change `biome.json` or `.oxlintrc.json` only when that is the task.
 
+## Telemetry
+
+- `src/telemetry.ts` starts OpenTelemetry for the front desk. It sends traces, metrics and logs to Axiom over OTLP. Without `AXIOM_TOKEN` it does nothing.
+- Set these Fly secrets to turn it on:
+  - `AXIOM_TOKEN`: an Axiom API token with permission to ingest into the datasets.
+  - `AXIOM_DATASET`: the dataset for traces. Default: `intern`.
+  - `AXIOM_METRICS_DATASET`: the dataset for metrics. Default: `<AXIOM_DATASET>-metrics`. It must be a metrics dataset in Axiom.
+  - `AXIOM_LOGS_DATASET`: the dataset for logs. Default: `<AXIOM_DATASET>-logs`.
+- The automatic instrumentation makes spans for HTTP, fetch, DNS and the other Node modules. The code makes spans for Slack calls, model calls, Claude calls and every intern tool call.
+- Use `withSpan` or `traced` for new work, and `count` or `observe` for new numbers. Do not add a SIGTERM handler: `main.ts` stops the SDK as the last finalizer, after the drain.
+
 ## Testing on desks
 
 - The desks (`intern-desk-N` Sprites) are production. Before you run anything on one, take it out of order with the `intern-front-desk` MCP server's `mark_desk_out_of_order` tool, so HR assigns no intern there while you test, and put it back with `return_desk_to_service` as soon as you are done. Only one desk can be out of order at a time, so test on a single desk. That server is the front desk's `/mcp` endpoint (`src/mcp.ts`), authenticated with the `MCP_TOKEN` Fly secret; it also runs commands on the front desk and on Sprites, queries the production databases, and calls the Sprites and Slack APIs.

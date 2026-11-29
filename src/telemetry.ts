@@ -9,7 +9,8 @@ import { Effect } from "effect";
  * instrumentation for HTTP, fetch and the other Node modules is in place first. main.ts
  * imports it on its first line.
  *
- * Axiom receives the data over OTLP when AXIOM_TOKEN is set. Without the token the SDK
+ * Axiom receives the data over OTLP when AXIOM_TOKEN is set: AXIOM_DATASET for traces, and
+ * AXIOM_METRICS_DATASET and AXIOM_LOGS_DATASET for the other two, since Axiom keeps them apart. Without the token the SDK
  * stays off, and every span and metric below becomes a no-op.
  */
 const SERVICE = "intern-front-desk";
@@ -23,8 +24,15 @@ const useAxiom = () => {
 	const token = process.env.AXIOM_TOKEN;
 	if (!token) return false;
 	const dataset = process.env.AXIOM_DATASET ?? DEFAULT_DATASET;
+	// Axiom needs one dataset for each kind of data: an otel traces dataset also takes spans only.
+	const metrics = process.env.AXIOM_METRICS_DATASET ?? `${dataset}-metrics`;
+	const logs = process.env.AXIOM_LOGS_DATASET ?? `${dataset}-logs`;
+	const headers = (target: string) => `Authorization=Bearer ${token},X-Axiom-Dataset=${target}`;
 	process.env.OTEL_EXPORTER_OTLP_ENDPOINT ??= process.env.AXIOM_URL ?? AXIOM_URL;
-	process.env.OTEL_EXPORTER_OTLP_HEADERS ??= `Authorization=Bearer ${token},X-Axiom-Dataset=${dataset}`;
+	process.env.OTEL_EXPORTER_OTLP_HEADERS ??= headers(dataset);
+	// Each signal reads its own headers first; without these, metrics and logs land in the traces dataset.
+	process.env.OTEL_EXPORTER_OTLP_METRICS_HEADERS ??= headers(metrics);
+	process.env.OTEL_EXPORTER_OTLP_LOGS_HEADERS ??= headers(logs);
 	process.env.OTEL_TRACES_EXPORTER ??= "otlp";
 	process.env.OTEL_METRICS_EXPORTER ??= "otlp";
 	process.env.OTEL_LOGS_EXPORTER ??= "otlp";
@@ -143,11 +151,9 @@ export const annotate = (attributes: Attributes): void => {
 	if (span) span.setAttributes(attributes);
 };
 
-/** Give the exporter a moment to send what is buffered when Fly stops the machine. */
-if (sdk) {
-	const stop = () => {
-		void sdk.shutdown().finally(() => process.exit(0));
-	};
-	process.once("SIGTERM", stop);
-	process.once("SIGINT", stop);
-}
+/**
+ * Flushes and stops the SDK. main.ts runs it as the last finalizer, after the drain in office.ts, so spans from the
+ * drain also leave. Do not add a SIGTERM handler here: NodeRuntime.runMain already handles SIGTERM and SIGINT, and a
+ * process.exit() here would cut off the drain.
+ */
+export const shutdownTelemetry = (): Promise<void> => sdk?.shutdown() ?? Promise.resolve();

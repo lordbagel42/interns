@@ -14,6 +14,7 @@ import { Mailroom } from "./mailroom.ts";
 import { Memory } from "./memory.ts";
 import { Office } from "./office.ts";
 import { Slack } from "./slack.ts";
+import { shutdownTelemetry } from "./telemetry.ts";
 
 const Base = Mailroom.layer.pipe(
 	Layer.provideMerge(Layer.mergeAll(Interns.layer, Slack.layer, Office.layer, Memory.layer, Github.layer)),
@@ -37,4 +38,13 @@ const Server = Effect.gen(function* () {
 	return HttpRouter.serve(Routes).pipe(Layer.provide(NodeHttpServer.layer(createServer, { port })));
 });
 
-Layer.unwrap(Server).pipe(Layer.merge(Recover), Layer.provide(App), Layer.launch, NodeRuntime.runMain);
+/** Built first and released last, so the SDK flushes after every other finalizer (the drain too). */
+const Telemetry = Layer.effectDiscard(Effect.addFinalizer(() => Effect.promise(shutdownTelemetry)));
+
+Layer.unwrap(Server).pipe(
+	Layer.merge(Recover),
+	Layer.provide(App),
+	Layer.provide(Telemetry),
+	Layer.launch,
+	NodeRuntime.runMain,
+);
