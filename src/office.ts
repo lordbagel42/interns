@@ -82,6 +82,8 @@ export type Desk = {
 	report(issue: Issue): Promise<string | undefined>;
 	/** Posts an OpenUI card in the thread. Resolves to what the intern hears back: posted, or the program's errors. */
 	card(program: string): Promise<string>;
+	/** Asks HR's memory of people and past internships; undefined when it knows nothing relevant. */
+	recall(question: string): Promise<string | undefined>;
 };
 
 /** A snapshot of a Sprite's health for bug reports; never fails the command, so partial output still arrives. */
@@ -282,10 +284,29 @@ export class Office extends Context.Service<
 				},
 			});
 
+			const recall = defineTool({
+				name: "recall",
+				description:
+					"Ask HR's memory about the people in this thread and past internships: what someone prefers, what they asked interns for before, how an earlier intern solved something. It only knows what was said to and by interns, not all of Slack. Ask one plain question.",
+				parameters: obj({
+					question: str({
+						description:
+							"e.g. 'What does raygen like in a demo?' or 'Has an intern set up Postgres for Parker before?'",
+					}),
+				}),
+				execute: async (args, api) => {
+					const answer = await desks
+						.get(api.conversationId)
+						?.recall(args.question)
+						.catch(() => undefined);
+					return { output: [{ type: "text", text: answer ?? "HR doesn't remember anything about that." }] };
+				},
+			});
+
 			const registry = createRegistry();
 			registry.install(CodingTools);
 			registry.install(createSpritesExtension());
-			registry.install(defineExtension({ name: "intern", tools: [say, shareFile, handIn, reportIssue, card] }));
+			registry.install(defineExtension({ name: "intern", tools: [say, shareFile, handIn, reportIssue, card, recall] }));
 			const openui = openuiFiles();
 			if (!openui["server.mjs"]) yield* Effect.logWarning("sprite/openui isn't built; desks get no dashboard kit");
 

@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { Config, Context, Effect, Layer, type Option, type Redacted } from "effect";
+import { Config, Context, Effect, Layer, Option, type Redacted } from "effect";
 
 /** Everything the front desk reads from its environment. */
 export class AppConfig extends Context.Service<
@@ -22,6 +22,11 @@ export class AppConfig extends Context.Service<
 		readonly maxInterns: number;
 		/** Amp webhook that interns' bug reports go to; reports are refused without it. */
 		readonly feedbackUrl: Option.Option<Redacted.Redacted>;
+		/** Honcho, where HR remembers people and past internships; memory is off without a key. */
+		readonly honcho: Option.Option<{
+			readonly key: Redacted.Redacted;
+			readonly workspace: string;
+		}>;
 	}
 >()("AppConfig") {}
 
@@ -46,6 +51,10 @@ export const AppConfigLive = Layer.effect(
 			// Matches the Sprites Free plan's 3 Sprites, so working interns alone never fill every desk.
 			maxInterns: yield* Config.Int("MAX_INTERNS").pipe(Config.withDefault(3)),
 			feedbackUrl: yield* Config.option(Config.Redacted("INTERN_FEEDBACK_URL")),
+			honcho: Option.map(yield* Config.option(Config.Redacted("HONCHO_API_KEY")), (key) => ({
+				key,
+				workspace: "hack-club-interns",
+			})),
 		};
 	}),
 );

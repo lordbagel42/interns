@@ -22,6 +22,7 @@
 		"@effect/sql-sqlite-node": "4.1.7",
 		"@fly/sprites": "0.2.5",
 		"@flydotio/pi-durable-sprites": "0.1.0",
+		"@honcho-ai/sdk": "2.9.0",
 		"@openuidev/channels": "0.3.0",
 		"@openuidev/lang-core": "1.2.0",
 		"@slack/web-api": "8.5.0",

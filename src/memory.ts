@@ -1,0 +1,60 @@
+import { Honcho } from "@honcho-ai/sdk";
+import { Context, Effect, Layer, Option, Redacted } from "effect";
+import { AppConfig } from "./config.ts";
+
+/** Who said something in an intern's thread: a person in Slack, or the intern. */
+export type Speaker = { readonly slackUser: string; readonly name: string } | { readonly intern: number };
+
+/**
+ * What HR remembers across internships, in Honcho: the requests people make, their replies to interns, and what the
+ * interns said back, one Honcho session per Slack thread. Without HONCHO_API_KEY it remembers nothing. Failures are
+ * logged and swallowed, since memory is never worth failing a shift over.
+ */
+export class Memory extends Context.Service<
+	Memory,
+	{
+		/** Records one message in the thread's session. Returns at once; the write happens in the background. */
+		remember(channel: string, threadTs: string, from: Speaker, text: string): Effect.Effect<void>;
+		/** Answers a question from everything remembered, or undefined when nothing relevant is known. */
+		recall(question: string): Effect.Effect<string | undefined>;
+	}
+>()("interns/Memory") {
+	static readonly layer = Layer.effect(
+		Memory,
+		Effect.gen(function* () {
+			const { honcho } = yield* AppConfig;
+			if (Option.isNone(honcho))
+				return Memory.of({ remember: () => Effect.void, recall: () => Effect.succeed(undefined) });
+			const client = new Honcho({
+				workspaceId: honcho.value.workspace,
+				apiKey: Redacted.value(honcho.value.key),
+			});
+			const peerOf = (from: Speaker) =>
+				"intern" in from
+					? // Interns are throwaway; only the people they work for are worth getting to know.
+						client.peer(`intern-${from.intern}`, { configuration: { observeMe: false } })
+					: client.peer(`slack-${from.slackUser}`, { metadata: { name: from.name } });
+			return Memory.of({
+				remember: (channel, threadTs, from, text) =>
+					Effect.tryPromise(async () => {
+						const [peer, session] = await Promise.all([
+							peerOf(from),
+							client.session(`thread-${channel}-${threadTs.replace(".", "-")}`),
+						]);
+						await session.addPeers([peer]);
+						await session.addMessages([peer.message(text)]);
+					}).pipe(
+						Effect.catchCause((cause) => Effect.logWarning("remembering a message failed", cause)),
+						Effect.forkDetach(),
+						Effect.asVoid,
+					),
+				recall: (question) =>
+					Effect.tryPromise(() => client.chat(question, { reasoningLevel: "low" })).pipe(
+						Effect.timeout("25 seconds"),
+						Effect.map((answer) => answer?.trim() || undefined),
+						Effect.catchCause((cause) => Effect.logWarning("recalling failed", cause).pipe(Effect.as(undefined))),
+					),
+			});
+		}),
+	);
+}

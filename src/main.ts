@@ -7,10 +7,11 @@ import { DbLive, Interns } from "./db.ts";
 import { Hr } from "./hr.ts";
 import { Routes } from "./http.ts";
 import { Llm } from "./llm.ts";
+import { Memory } from "./memory.ts";
 import { Office } from "./office.ts";
 import { Slack } from "./slack.ts";
 
-const Base = Layer.mergeAll(Interns.layer, Slack.layer, Office.layer).pipe(
+const Base = Layer.mergeAll(Interns.layer, Slack.layer, Office.layer, Memory.layer).pipe(
 	Layer.provideMerge(Llm.layer),
 	Layer.provideMerge(DbLive),
 	Layer.provideMerge(AppConfigLive),

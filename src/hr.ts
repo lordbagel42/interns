@@ -3,6 +3,7 @@ import { type Cause, Context, Effect, Fiber, Layer, Option, Redacted, Ref, Sched
 import { AppConfig } from "./config.ts";
 import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
 import { Llm } from "./llm.ts";
+import { Memory } from "./memory.ts";
 import { type HandIn, type Issue, Office, type RunOutcome } from "./office.ts";
 import {
 	badge,
@@ -80,6 +81,7 @@ How your shift works:
 - A shift lasts at most 15 minutes. When time runs out, HR stops you mid-command and fires you, and whatever you didn't hand in is lost. So pick the quickest route to what they actually want (to show them a page that's already deployed, screenshot the live site rather than building the app locally), and if the task can't fit, say so early and hand in what you have with what's left to do. If they rehire you on the same computer, your files are still there to pick up from.
 - "say" posts a short message in the thread: a status line when it helps (starting something slow, hitting a snag), or an answer to someone's reply. Post only when it helps; keep each one short.
 - "share_file" posts a file from your computer in the thread: screenshots (they show inline), short videos, PDFs, logs. When they asked to see something, show it this way; never upload to outside image hosts.
+- "recall" asks HR's memory of earlier internships: what the people here prefer, what they asked interns for before, how past interns solved similar things. Your assignment already includes what HR remembered up front; use recall when someone mentions something from before, or before guessing at a preference.
 - "report_issue" sends a bug report to the people who run Intern HR. Use it whenever your own setup gets in the way: a tool missing or failing to install, setup that never finishes, the network, disk or memory, one of your tools misbehaving, confusing messages from HR. Include the exact commands and errors. It doesn't end your shift: work around the problem if you can, and mention it in your hand-in if it blocked you. Bugs in the code you were asked to work on aren't HR's problem; those go in your hand-in.
 - When the task is done, or you are truly stuck, call "hand_in" exactly once. "result" is the deliverable: correct, useful Slack mrkdwn in the conversation's tone, without persona jokes getting in the way. The joke belongs in "last_words".
 - Keep every command short (a minute or two at most). Replies from Slack only reach you between tool calls, so a long sleep, a watch loop, or "keeping something open" in bash makes you deaf to the thread. Run anything long-lived (servers, workers) as a service with sprite_service instead, then keep going.
@@ -121,6 +123,7 @@ export class Hr extends Context.Service<
 			const watchUrl = (i: Intern) => `${publicUrl}/interns/${i.viewKey}`;
 			const slack = yield* Slack;
 			const office = yield* Office;
+			const memory = yield* Memory;
 			const interns = yield* Interns;
 			const llm = yield* Llm;
 			const seats = yield* Semaphore.make(maxInterns);
@@ -233,6 +236,20 @@ export class Hr extends Context.Service<
 				{ concurrency: "unbounded", discard: true },
 			);
 
+			/** What HR remembers that could help with a task, as a section for the intern's assignment. */
+			const recollection = (requester: string, task: string) =>
+				memory
+					.recall(
+						`An intern is about to work for ${requester} on this task: ${task}\nWhat from earlier internships would help: ${requester}'s preferences and earlier requests to interns, and how past interns handled similar work? A few short bullet points. If nothing relevant is known, say exactly "nothing".`,
+					)
+					.pipe(
+						Effect.map((brief) =>
+							brief && !/^nothing\.?$/i.test(brief)
+								? `\n\nWhat HR remembers from earlier internships (may be out of date; recall asks for more):\n${brief}`
+								: "",
+						),
+					);
+
 			/** Tells the thread a hire or rehire fell through, without Fly's or anyone's raw error text. */
 			const onboardingFailed = (channel: string, threadTs: string) =>
 				Effect.tapCause((cause: Cause.Cause<unknown>) =>
@@ -261,6 +278,7 @@ export class Hr extends Context.Service<
 					(outcome.reason ? `i couldn't finish (${outcome.reason}). sorry.` : "i handed in nothing. sorry.");
 				const lastWords = work?.lastWords ?? (mood === "failed" ? "i was so close." : "tell my desk plant i said bye.");
 				yield* slack.post(intern.channel, intern.threadTs, result, p).pipe(Effect.ignore);
+				yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, result);
 				const pinkSlip = layoff
 					? `:no_entry: *${badge(p)} has been let go to make room for another intern.*`
 					: firing(p, mood);
@@ -365,7 +383,16 @@ export class Hr extends Context.Service<
 				const live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
 				const outcome = yield* office
 					.work(intern.conversationId, input, {
-						say: (text) => Effect.runPromise(slack.post(intern.channel, intern.threadTs, text, p).pipe(Effect.ignore)),
+						say: (text) =>
+							Effect.runPromise(
+								slack
+									.post(intern.channel, intern.threadTs, text, p)
+									.pipe(
+										Effect.ignore,
+										Effect.andThen(memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, text)),
+									),
+							),
+						recall: (question) => Effect.runPromise(memory.recall(question)),
 						share: (filename, data, comment) =>
 							Effect.runPromise(
 								slack.upload(intern.channel, intern.threadTs, filename, data, `${badge(p)}: ${comment}`),
@@ -497,7 +524,10 @@ export class Hr extends Context.Service<
 					number,
 					slack.post(event.channel, threadTs, "Desks are still being set up. Hang tight.").pipe(Effect.ignore),
 				);
-				yield* office.resetDesk(desk.name, desk.golden);
+				const [, remembered] = yield* Effect.all(
+					[office.resetDesk(desk.name, desk.golden), recollection(requester, task)],
+					{ concurrency: "unbounded" },
+				);
 				const sprite = desk.name;
 				const conversationId = yield* office.hire(sprite, instructions(persona));
 				const intern: Intern = {
@@ -526,7 +556,13 @@ export class Hr extends Context.Service<
 					]);
 				yield* Effect.logInfo(`hired ${badge(persona)} in ${sprite}`);
 				yield* slack.post(event.channel, threadTs, hello(persona), persona).pipe(Effect.ignore);
-				yield* shift(intern, assignment(requester, event.text ?? "", task, lines));
+				yield* memory.remember(
+					event.channel,
+					threadTs,
+					{ slackUser: event.user ?? "", name: requester },
+					event.text ?? "",
+				);
+				yield* shift(intern, `${assignment(requester, event.text ?? "", task, lines)}${remembered}`);
 			});
 
 			const rehire = Effect.fn("Hr.rehire")(function* (
@@ -580,7 +616,14 @@ export class Hr extends Context.Service<
 				yield* slack.post(event.channel, threadTs, welcomeBack(p), p).pipe(Effect.ignore);
 				const lines = yield* slack.context(event.channel, event.thread_ts);
 				const input = `You've been rehired! ${retired ? "Your old computer was wiped while you were gone, so this one is fresh; you still remember last time." : "Your files from last time are still on your computer."}\n\n${assignment(requester, request, request || "Whatever they ask in the conversation below.", lines)}`;
-				yield* shift({ ...intern, rehires: former.rehires + 1 }, input);
+				yield* memory.remember(
+					event.channel,
+					threadTs,
+					{ slackUser: event.user ?? "", name: requester },
+					event.text ?? "",
+				);
+				const remembered = yield* recollection(requester, request || "whatever they ask in the thread");
+				yield* shift({ ...intern, rehires: former.rehires + 1 }, `${input}${remembered}`);
 			});
 
 			const route = Effect.fn("Hr.route")(function* (event: MessageEvent) {
@@ -633,6 +676,7 @@ export class Hr extends Context.Service<
 								`[Slack] ${who} (${role}) replied in your thread:\n${text}`,
 							);
 							if (!steered) return;
+							yield* memory.remember(event.channel, event.thread_ts, { slackUser: user, name: who }, text);
 							yield* slack.react(event.channel, event.ts, "eyes");
 							// Replies land between tool calls; say so when one is taking a while.
 							const last = (yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []))).at(-1);
