@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { type Cause, Context, Effect, Fiber, Layer, Option, Ref, Schedule, Schema, Semaphore } from "effect";
+import { type Cause, Context, Effect, Fiber, Layer, Option, Redacted, Ref, Schedule, Schema, Semaphore } from "effect";
 import { AppConfig } from "./config.ts";
 import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
 import { Llm } from "./llm.ts";
-import { type HandIn, Office, type RunOutcome } from "./office.ts";
+import { type HandIn, type Issue, Office, type RunOutcome } from "./office.ts";
 import {
 	badge,
 	EMOJI,
@@ -66,6 +66,7 @@ You're working inside a live Slack thread. While you work, anyone in the thread 
 
 How your shift works:
 - "say" posts a short message in the thread: a status line when it helps (starting something slow, hitting a snag), or an answer to someone's reply. Post only when it helps; keep each one short.
+- "report_issue" sends a bug report to the people who run Intern HR. Use it whenever your own setup gets in the way: a tool missing or failing to install, setup that never finishes, the network, disk or memory, one of your tools misbehaving, confusing messages from HR. Include the exact commands and errors. It doesn't end your shift: work around the problem if you can, and mention it in your hand-in if it blocked you. Bugs in the code you were asked to work on aren't HR's problem; those go in your hand-in.
 - When the task is done, or you are truly stuck, call "hand_in" exactly once. "result" is the deliverable: correct, useful Slack mrkdwn in the conversation's tone, without persona jokes getting in the way. The joke belongs in "last_words".
 - After hand_in you are fired. That's how internships work here. Don't take it personally.`;
 
@@ -96,7 +97,7 @@ export class Hr extends Context.Service<
 	static readonly layer = Layer.effect(
 		Hr,
 		Effect.gen(function* () {
-			const { maxInterns, publicUrl } = yield* AppConfig;
+			const { maxInterns, publicUrl, feedbackUrl } = yield* AppConfig;
 			const watchUrl = (i: Intern) => `${publicUrl}/interns/${i.viewKey}`;
 			const slack = yield* Slack;
 			const office = yield* Office;
@@ -243,6 +244,44 @@ export class Hr extends Context.Service<
 				yield* Effect.logInfo(`fired ${badge(p)} after ${((now - stintStart) / 1000).toFixed(1)}s (${mood})`);
 			});
 
+			/** Sends an intern's bug report, with where it happened and its Sprite's health, to the maintainers' Amp thread. */
+			const report = (intern: Intern, stintStart: number, issue: Issue) =>
+				Effect.gen(function* () {
+					if (Option.isNone(feedbackUrl)) return undefined;
+					const id = `intern-bug-${randomUUID().slice(0, 8)}`;
+					const diagnostics = yield* office.diagnose(intern.sprite).pipe(
+						Effect.timeout("20 seconds"),
+						Effect.orElseSucceed(() => "(the Sprite did not answer)"),
+					);
+					const body = {
+						id,
+						title: issue.title.slice(0, 200),
+						details: issue.details.slice(0, 8000),
+						intern: badge(personaOf(intern)),
+						sprite: intern.sprite,
+						conversationId: intern.conversationId,
+						requester: intern.requester,
+						slackThread: yield* slack.permalink(intern.channel, intern.threadTs),
+						transcript: watchUrl(intern),
+						minutesIntoShift: Math.round((Date.now() - stintStart) / 60_000),
+						diagnostics,
+					};
+					yield* Effect.tryPromise(async (signal) => {
+						const res = await fetch(Redacted.value(feedbackUrl.value), {
+							method: "POST",
+							headers: { "content-type": "application/json", "idempotency-key": id },
+							body: JSON.stringify(body),
+							signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+						});
+						if (!res.ok) throw new Error(`HTTP ${res.status}`);
+					});
+					yield* Effect.logInfo(`${body.intern} reported ${id}: ${body.title}`);
+					return id;
+				}).pipe(
+					Effect.tapCause((cause) => Effect.logError("sending a bug report failed", cause)),
+					Effect.orElseSucceed(() => undefined),
+				);
+
 			/** One stint: run the task, then fire. Holds a seat for its whole length. */
 			/** One stint: run the task, then fire. Without `input`, rejoins a stint a front-desk restart interrupted. */
 			const shift = Effect.fn("Hr.shift")(function* (intern: Intern, input: string | undefined) {
@@ -285,6 +324,7 @@ export class Hr extends Context.Service<
 					.work(intern.conversationId, input, {
 						say: (text) => Effect.runPromise(slack.post(intern.channel, intern.threadTs, text, p).pipe(Effect.ignore)),
 						handIn: (work) => Effect.runSync(Ref.set(handedIn, work)),
+						report: (issue) => Effect.runPromise(report(intern, start, issue)),
 					})
 					.pipe(
 						Effect.timeout(SHIFT),
@@ -459,6 +499,8 @@ export class Hr extends Context.Service<
 					yield* office.move(former.conversationId, fresh.name);
 					sprite = fresh.name;
 				}
+				// Hired under older instructions, they would not know about tools added since.
+				yield* office.brief(former.conversationId, instructions(p)).pipe(Effect.ignore);
 				const intern: Intern = {
 					...former,
 					sprite,

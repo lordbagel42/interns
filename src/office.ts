@@ -45,11 +45,20 @@ export type HandIn = {
 	readonly jobTitle: string;
 };
 
+export type Issue = { readonly title: string; readonly details: string };
+
 /** What a running intern's tools report to HR. Lives in memory: a restart loses it, and HR falls back to the transcript. */
 export type Desk = {
 	say(text: string): Promise<void>;
 	handIn(work: HandIn): void;
+	/** Sends a bug report to the maintainers. Resolves to its ID, or undefined when it could not be sent. */
+	report(issue: Issue): Promise<string | undefined>;
 };
+
+/** A snapshot of a Sprite's health for bug reports; never fails the command, so partial output still arrives. */
+const DIAGNOSE = `echo "setup finished: $(test -f /home/sprite/.intern-ready && echo yes || echo no)"
+uptime; df -h / | tail -1; free -m | sed -n 2p
+echo "--- /tmp/provision.log, last 20 lines"; tail -n 20 /tmp/provision.log 2>&1; true`;
 
 export type RunOutcome = {
 	readonly ok: boolean;
@@ -105,6 +114,8 @@ export class Office extends Context.Service<
 		brief(conversationId: number, instructions: string): Effect.Effect<void, OfficeError>;
 		/** Lets go of the Sprite's connection so it can sleep. Its files stay until the desk goes to someone else. */
 		fire(sprite: string): Effect.Effect<void>;
+		/** Setup progress, load, disk and memory of a Sprite, as text for a bug report. */
+		diagnose(sprite: string): Effect.Effect<string, OfficeError>;
 	}
 >()("interns/Office") {
 	static readonly layer = Layer.effect(
@@ -173,10 +184,39 @@ export class Office extends Context.Service<
 				},
 			});
 
+			const reportIssue = defineTool({
+				name: "report_issue",
+				description:
+					"Report a problem with your own setup to the people who run Intern HR, so they can fix it: your computer (a tool that won't install or is missing, the network, disk, setup that never finishes), one of your tools misbehaving, or anything else in how this internship works that got in your way. Not for bugs in the code you were asked to work on; those go in your hand-in. HR attaches your computer's status automatically. Your shift keeps going afterwards.",
+				parameters: obj({
+					title: str({ description: "One line naming the problem, e.g. 'apt-get install hangs on ports.ubuntu.com'." }),
+					details: str({
+						description:
+							"What you were doing, what you expected, what happened instead, the exact commands and error output, and what you already tried.",
+					}),
+				}),
+				execute: async (args, api) => {
+					const id = await desks
+						.get(api.conversationId)
+						?.report({ title: args.title, details: args.details })
+						.catch(() => undefined);
+					return {
+						output: [
+							{
+								type: "text",
+								text: id
+									? `Reported as ${id}. The maintainers will look into it; work around it if you can, and mention it in your hand-in if it blocked you.`
+									: "The report could not be sent. Mention the problem in your hand-in instead.",
+							},
+						],
+					};
+				},
+			});
+
 			const registry = createRegistry();
 			registry.install(CodingTools);
 			registry.install(createSpritesExtension());
-			registry.install(defineExtension({ name: "intern", tools: [say, handIn] }));
+			registry.install(defineExtension({ name: "intern", tools: [say, handIn, reportIssue] }));
 
 			const harness = yield* Effect.acquireRelease(
 				Effect.promise(async () =>
@@ -364,6 +404,11 @@ export class Office extends Context.Service<
 						Effect.asVoid,
 					),
 				fire: (name) => Effect.sync(() => sprites.release(name)),
+				diagnose: (name) =>
+					op("diagnose", async () => {
+						const { stdout, stderr } = await client.sprite(name).execFile("bash", ["-c", DIAGNOSE]);
+						return `${stdout}${stderr}`.slice(-4000);
+					}),
 			});
 		}),
 	);

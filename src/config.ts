@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { Config, Context, Effect, Layer, type Redacted } from "effect";
+import { Config, Context, Effect, Layer, type Option, type Redacted } from "effect";
 
 /** Everything the front desk reads from its environment. */
 export class AppConfig extends Context.Service<
@@ -20,6 +20,8 @@ export class AppConfig extends Context.Service<
 		readonly maxInterns: number;
 		/** Intern numbers start here, so the first hire is not "Intern #1". */
 		readonly internNumberOffset: number;
+		/** Amp webhook that interns' bug reports go to; reports are refused without it. */
+		readonly feedbackUrl: Option.Option<Redacted.Redacted>;
 	}
 >()("AppConfig") {}
 
@@ -43,6 +45,7 @@ export const AppConfigLive = Layer.effect(
 			// Matches the Sprites Free plan's 3 Sprites, so working interns alone never fill every desk.
 			maxInterns: yield* Config.Int("MAX_INTERNS").pipe(Config.withDefault(3)),
 			internNumberOffset: yield* Config.Int("INTERN_NUMBER_OFFSET").pipe(Config.withDefault(4816)),
+			feedbackUrl: yield* Config.option(Config.Redacted("INTERN_FEEDBACK_URL")),
 		};
 	}),
 );
