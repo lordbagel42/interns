@@ -20,6 +20,7 @@ import { makeFiring } from "./firing.ts";
 import { Github } from "./github.ts";
 import { makeHiring } from "./hiring.ts";
 import { decodeTrigger, describeWait, encodeTrigger, parseLeave } from "./leave.ts";
+import { makeLeaves } from "./leaves.ts";
 import { Llm } from "./llm.ts";
 import { Memory } from "./memory.ts";
 import { type HandIn, Office, type RunOutcome, type Desk as Tools } from "./office.ts";
@@ -504,62 +505,7 @@ export class Hr extends Context.Service<
 				yield* fire(intern, start, outcome, work, resultPosted, relayedText);
 			});
 
-			/** Puts an intern on leave back to work at the same desk, with the task they left for themselves. */
-			const wake = Effect.fn("Hr.wake")(function* (intern: Intern, leave: Leave, from?: string) {
-				const p = personaOf(intern);
-				const trigger = decodeTrigger(leave.trigger);
-				yield* interns.endLeave(leave.id, "woken");
-				// The desk the intern left is gone, or belongs to someone else now and is wiped. The wake gets a free desk
-				// and a clean start; what the intern needs is in the leave row, which Litestream backs up with the database.
-				const desk = yield* claimDesk(
-					intern.number,
-					slack
-						.post(
-							intern.channel,
-							intern.threadTs,
-							`Every desk is taken, so ${p.name} waits for one to free up before the wake.`,
-						)
-						.pipe(Effect.ignore),
-				);
-				yield* office.resetDesk(desk.name, desk.golden);
-				yield* office.move(intern.conversationId, desk.name);
-				yield* interns.update(intern.number, { status: "working", sprite: desk.name });
-				const awake: Intern = { ...intern, sprite: desk.name, status: "working" };
-				yield* slack
-					.post(
-						intern.channel,
-						intern.threadTs,
-						`:hourglass_flowing_sand: ${p.name} is back from leave (${trigger.text}) at ${desk.name}. Picking up: ${leave.task.slice(0, 400)}`,
-					)
-					.pipe(Effect.ignore);
-				const input = [
-					`HR: your leave is over. The event you waited for happened: ${trigger.text}.`,
-					from ? `What came with it:\n${from}` : "",
-					`This is the task you left for yourself:\n${leave.task}`,
-					`Your desk went back to the pool while you were away and may have been wiped, so anything you left in the files is gone. You have a clean computer now. Do the task now, then call hand_in.`,
-				]
-					.filter(Boolean)
-					.join("\n");
-				yield* withSeat(shift(awake, input)).pipe(
-					Effect.catchCause((cause) => Effect.logError(`waking ${badge(p)} failed`, cause)),
-					Effect.forkDetach,
-				);
-			});
-
-			/** Wakes every intern whose leave is due. Runs on a timer, so a leave survives a deploy. */
-			const wakeDue = Effect.gen(function* () {
-				for (const leave of yield* interns.leaves) {
-					if (leave.firesAt > Date.now()) continue;
-					const intern = Option.getOrUndefined(yield* interns.byNumber(leave.intern));
-					// An intern who was let go while on leave has nothing to wake.
-					if (!intern || intern.status !== "on_leave") {
-						yield* interns.endLeave(leave.id, "cancelled");
-						continue;
-					}
-					yield* Effect.logInfo(`waking ${badge(personaOf(intern))} from leave ${leave.id}`);
-					yield* wake(intern, leave).pipe(Effect.forkDetach);
-				}
-			});
+			const { wake, wakeDue } = yield* makeLeaves({ claimDesk, withSeat, shift });
 
 			const route: (event: MessageEvent) => Effect.Effect<void, unknown> = Effect.fn("Hr.route")(function* (
 				event: MessageEvent,
@@ -630,9 +576,7 @@ export class Hr extends Context.Service<
 					const leave = away ? Option.getOrUndefined(yield* interns.leaveOf(away.number)) : undefined;
 					if (away && leave && (yield* slack.confirm(event))) {
 						const who = yield* slack.userName(user);
-						yield* wake(away, leave, `${who} replied in your thread before your leave ended:\n${text}`).pipe(
-							Effect.forkDetach,
-						);
+						yield* wake(away, leave, `${who} replied in your thread before your leave ended:\n${text}`);
 						yield* slack.react(event.channel, event.ts, "eyes");
 						return;
 					}

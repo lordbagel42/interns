@@ -113,8 +113,8 @@ export class Interns extends Context.Service<
 		leaveOf(intern: number): Effect.Effect<Option.Option<Leave>>;
 		/** Records a leave; returns its ID. */
 		saveLeave(leave: Omit<Leave, "id" | "state">): Effect.Effect<number>;
-		/** Takes a leave off the list: woken by its event, or cancelled before it. */
-		endLeave(id: number, state: "woken" | "cancelled"): Effect.Effect<void>;
+		/** Takes a leave off the list: woken by its event, or cancelled before it. False when it was already off. */
+		endLeave(id: number, state: "woken" | "cancelled"): Effect.Effect<boolean>;
 	}
 >()("interns/Interns") {
 	static readonly layer = Layer.effect(
@@ -189,7 +189,10 @@ export class Interns extends Context.Service<
 						Effect.orDie,
 					),
 				endLeave: (id, state) =>
-					sql`UPDATE leaves SET state = ${state} WHERE id = ${id}`.pipe(Effect.asVoid, Effect.orDie),
+					sql`UPDATE leaves SET state = ${state} WHERE id = ${id} AND state = 'waiting' RETURNING id`.pipe(
+						Effect.map((rows) => rows.length > 0),
+						Effect.orDie,
+					),
 				claimEvent: (eventId) =>
 					sql`INSERT OR IGNORE INTO slack_events (id, at) VALUES (${eventId}, ${Date.now()}) RETURNING id`.pipe(
 						Effect.map((r) => r.length > 0),
