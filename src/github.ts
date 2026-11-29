@@ -94,6 +94,30 @@ export class Github extends Context.Service<
 							"HR has no GITHUB_TOKEN set, so it can't read GitHub events. Say so in the thread and carry on without it.",
 					});
 				const token = Redacted.value(githubToken.value);
+				// HR's token may see private repos. Interns take requests from anyone in Slack, so they only watch public ones.
+				const visibility = yield* Effect.tryPromise({
+					try: async () => {
+						const res = await fetch(`${githubApiBase}/repos/${repo}`, {
+							headers: {
+								accept: "application/vnd.github+json",
+								authorization: `Bearer ${token}`,
+								"user-agent": "intern-hr",
+								"x-github-api-version": "2022-11-28",
+							},
+						});
+						if (!res.ok) throw new Error(`${res.status}`);
+						const body = asRecord(await res.json());
+						return body.private === false && body.visibility === "public" ? "public" : "private";
+					},
+					catch: (e) =>
+						new GithubError({
+							message: `HR couldn't look up ${repo} on GitHub (${e instanceof Error ? e.message : e}).`,
+						}),
+				});
+				if (visibility !== "public")
+					return yield* new GithubError({
+						message: `${repo} isn't a public repo, and interns only watch public repos.`,
+					});
 				const kinds = request.kinds.length > 0 ? request.kinds : (["comments"] as ReadonlyArray<WatchKind>);
 				const author = request.author?.trim().replace(/^@/, "").toLowerCase() || undefined;
 				const seconds = Math.min(MAX_SECONDS, Math.max(15, Math.round(request.seconds)));

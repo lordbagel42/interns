@@ -1,6 +1,13 @@
 import { mkdirSync } from "node:fs";
 import { Config, Context, Effect, Layer, Option, type Redacted } from "effect";
 
+/**
+ * Who may hire or rehire an intern when HIRE_USERS is not set: raygen, niko and Parker Rupe.
+ * raygen's ID is the raygen ID that MAINTAINER in hr.ts also uses.
+ * niko gave the other two IDs in the Slack thread. They are in the order niko wrote them.
+ */
+const HIRE_USERS_DEFAULT = "U08R4KDL6UF,U08SF8MVC82,U08SPJPNKDZ";
+
 /** Everything the front desk reads from its environment. */
 export class AppConfig extends Context.Service<
 	AppConfig,
@@ -26,6 +33,10 @@ export class AppConfig extends Context.Service<
 		readonly githubApiBase: string;
 		/** Read-only GitHub token for those subscriptions; watching is off without one. */
 		readonly githubToken: Option.Option<Redacted.Redacted>;
+		/** Extra Slack user IDs, besides raygen, allowed to file a BUGREPORT in an intern's thread. */
+		readonly bugreportUsers: ReadonlyArray<string>;
+		/** Extra Slack user IDs, besides raygen, allowed to hire or rehire an intern. Empty means anyone can hire. */
+		readonly hireUsers: ReadonlyArray<string>;
 		/** Honcho, where HR remembers people and past internships; memory is off without a key. */
 		readonly honcho: Option.Option<{
 			readonly key: Redacted.Redacted;
@@ -57,6 +68,25 @@ export const AppConfigLive = Layer.effect(
 			feedbackUrl: yield* Config.option(Config.Redacted("INTERN_FEEDBACK_URL")),
 			githubApiBase: yield* Config.String("GITHUB_API_BASE").pipe(Config.withDefault("https://api.github.com")),
 			githubToken: yield* Config.option(Config.Redacted("GITHUB_TOKEN")),
+			hireUsers: yield* Config.String("HIRE_USERS").pipe(
+				// raygen, niko and Parker Rupe, when HIRE_USERS says nothing else. See HIRE_USERS_DEFAULT.
+				Config.withDefault(HIRE_USERS_DEFAULT),
+				Config.map((ids) =>
+					ids
+						.split(",")
+						.map((id) => id.trim())
+						.filter((id) => id !== ""),
+				),
+			),
+			bugreportUsers: yield* Config.String("BUGREPORT_USERS").pipe(
+				Config.withDefault(""),
+				Config.map((ids) =>
+					ids
+						.split(",")
+						.map((id) => id.trim())
+						.filter((id) => id !== ""),
+				),
+			),
 			honcho: Option.map(yield* Config.option(Config.Redacted("HONCHO_API_KEY")), (key) => ({
 				key,
 				workspace: "hack-club-interns",

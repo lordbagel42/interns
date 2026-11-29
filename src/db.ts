@@ -61,6 +61,8 @@ export class Interns extends Context.Service<
 		byNumber(number: number): Effect.Effect<Option.Option<Intern>>;
 		/** The newest intern hired into a Slack thread. */
 		byThread(channel: string, threadTs: string): Effect.Effect<Option.Option<Intern>>;
+		/** Everyone ever hired into a Slack thread, oldest first: a team, or one intern and their rehires. */
+		inThread(channel: string, threadTs: string): Effect.Effect<ReadonlyArray<Intern>>;
 		byViewKey(key: string): Effect.Effect<Option.Option<Intern>>;
 		byName(name: string): Effect.Effect<ReadonlyArray<Intern>>;
 		readonly working: Effect.Effect<ReadonlyArray<Intern>>;
@@ -95,6 +97,10 @@ export class Interns extends Context.Service<
 				byThread: (channel, threadTs) =>
 					one(
 						sql`SELECT * FROM interns WHERE channel = ${channel} AND threadTs = ${threadTs} ORDER BY hiredAt DESC LIMIT 1`,
+					),
+				inThread: (channel, threadTs) =>
+					rows(
+						sql`SELECT * FROM interns WHERE channel = ${channel} AND threadTs = ${threadTs} ORDER BY hiredAt, number`,
 					),
 				byViewKey: (key) => one(sql`SELECT * FROM interns WHERE viewKey = ${key}`),
 				byName: (name) => rows(sql`SELECT * FROM interns WHERE lower(name) = lower(${name}) ORDER BY hiredAt DESC`),
