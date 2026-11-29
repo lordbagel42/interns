@@ -264,14 +264,18 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 		const hireTeammate = (intern: Intern) => (job: string, count: number) =>
 			Effect.runPromise(addTeammates(intern, job, count));
 
-		/** Someone in a working intern's thread asked for another intern: one joins the lead's team; false if none could. */
-		const teammateFor = (lead: Intern, who: string, text: string) =>
+		/** Someone in a working intern's thread asked for more interns: `count` join the lead's team; false if none could. */
+		const teammateFor = (lead: Intern, who: string, text: string, count: number) =>
 			Effect.gen(function* () {
-				const hired = yield* addTeammates(lead, `${who} asked in the thread for another intern: "${text}"`, 1);
+				const hired = yield* addTeammates(
+					lead,
+					`${who} asked in the thread for ${count === 1 ? "another intern" : `${count} more interns`}: "${text}"`,
+					count,
+				);
 				if (!hired.startsWith("You hired")) return false;
 				yield* office.steer(
 					lead.conversationId,
-					`[HR] ${who} asked for another intern, so HR hired one onto your team for it. ${hired}`,
+					`[HR] ${who} asked for ${count === 1 ? "another intern" : `${count} more interns`}, so HR hired them onto your team for it. ${hired}`,
 				);
 				return true;
 			});
