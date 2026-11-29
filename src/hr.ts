@@ -628,7 +628,8 @@ export class Hr extends Context.Service<
 					event.channel_type === "im" ||
 					event.type === "app_mention" ||
 					text.includes(`<@${slack.botUserId}>`);
-				if (!direct && !/\binterns?\b/i.test(text)) return;
+				// "intern" asks for an intern; "HR" (capitals, as a word) talks to HR itself, which triage sends to the back office.
+				if (!direct && !/\binterns?\b/i.test(text) && !/\bHR\b/.test(text)) return;
 				const seen = Date.now();
 				if (!confirmed && !(yield* slack.confirm(event))) {
 					yield* Effect.logWarning(`ignored an event Slack could not confirm (${event.channel} ${event.ts})`);
