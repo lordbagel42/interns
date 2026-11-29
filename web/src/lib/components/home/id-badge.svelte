@@ -211,10 +211,11 @@ const bars = $derived(
 	}
 	.stamp {
 		position: absolute;
-		inset: 14.6em 0 auto;
+		/* Below the school's second line, which the line clamp keeps at two at most. */
+		inset: 15.6em 0 auto;
 		display: flex;
 		justify-content: center;
-		transform: rotate(-13deg);
+		transform: rotate(-10deg);
 		mix-blend-mode: multiply;
 		animation: stamp 0.28s cubic-bezier(0.5, 0, 0.9, 0.4) 1.1s both;
 	}
@@ -223,7 +224,7 @@ const bars = $derived(
 		border: 0.1em solid oklch(0.56 0.22 27);
 		border-radius: 0.14em;
 		color: oklch(0.56 0.22 27);
-		font-size: 4.4em;
+		font-size: 4em;
 		line-height: 1;
 		font-weight: 900;
 		letter-spacing: 0.03em;
@@ -257,11 +258,11 @@ const bars = $derived(
 	@keyframes stamp {
 		from {
 			opacity: 0;
-			transform: rotate(-13deg) scale(2.8);
+			transform: rotate(-10deg) scale(2.8);
 		}
 		to {
 			opacity: 1;
-			transform: rotate(-13deg) scale(1);
+			transform: rotate(-10deg) scale(1);
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {
