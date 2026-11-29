@@ -1,7 +1,8 @@
 import { Effect } from "effect";
 import { QUICK_REPLY_PROMPT, QuickReply, STINT_START, transcript } from "./briefs.ts";
-import type { Intern } from "./db.ts";
+import { type Intern, personaOf } from "./db.ts";
 import { Llm } from "./llm.ts";
+import { Mailroom } from "./mailroom.ts";
 import { Office } from "./office.ts";
 import type { ContextLine } from "./slack.ts";
 import { toolTitle } from "./timeline.ts";
@@ -9,6 +10,7 @@ import { toolTitle } from "./timeline.ts";
 export const makeQuickReply = Effect.gen(function* () {
 	const llm = yield* Llm;
 	const office = yield* Office;
+	const mailroom = yield* Mailroom;
 
 	/** What a busy intern answers right away to a thread reply, from its task and recent steps; "" for nothing. */
 	const quickReply = (intern: Intern, who: string, text: string, lines: ReadonlyArray<ContextLine>) =>
@@ -37,10 +39,11 @@ export const makeQuickReply = Effect.gen(function* () {
 				.slice(-4)
 				.map((t) => `- ${t.slice(0, 300)}`)
 				.join("\n");
+			const email = mailroom.address(personaOf(intern));
 			const { reply } = yield* llm.json(
 				QuickReply,
 				QUICK_REPLY_PROMPT,
-				`You are ${intern.name}. Your quirk: ${intern.quirk}.\n\nWhat you said lately, in your own words:\n${said || "(nothing yet)"}\n\nYour task:\n${task}\n\nYour recent activity, oldest first:\n${activity || "(just started)"}\n\nThe thread, oldest first:\n${transcript(lines)}\n\nNew message from ${who}:\n${text}`,
+				`You are ${intern.name}, Intern #${intern.number}. Your quirk: ${intern.quirk}.${email ? ` Your email address: ${email} (it only receives mail).` : ""}\n\nWhat you said lately, in your own words:\n${said || "(nothing yet)"}\n\nYour task:\n${task}\n\nYour recent activity, oldest first:\n${activity || "(just started)"}\n\nThe thread, oldest first:\n${transcript(lines)}\n\nNew message from ${who}:\n${text}`,
 			);
 			return reply.trim().slice(0, 600);
 		}).pipe(Effect.orElseSucceed(() => ""));

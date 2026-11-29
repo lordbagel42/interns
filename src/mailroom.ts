@@ -33,6 +33,8 @@ export class Mailroom extends Context.Service<
 	{
 		/** The intern's instructions, with their address and mailbox key. Opens the mailbox in the background. */
 		instructions(p: Persona): Effect.Effect<string>;
+		/** The intern's email address, when this front desk gives interns mailboxes. */
+		address(p: Persona): string | undefined;
 		/** The Worker's note that mail arrived; tells the intern if they are at work. False when the note is not real. */
 		arrived(authorization: string | undefined, note: unknown): Effect.Effect<boolean>;
 	}
@@ -61,6 +63,7 @@ export class Mailroom extends Context.Service<
 				}).pipe(Effect.catchCause((cause) => Effect.logWarning(`opening ${badge(p)}'s mailbox failed`, cause)));
 
 			return Mailroom.of({
+				address: (p) => (Option.isSome(secret) ? `${mailbox(p)}@${DOMAIN}` : undefined),
 				instructions: (p) => {
 					// The intern-sites Worker checks the same signature (sites/src/index.ts); the key follows the intern's number.
 					const siteKey = Option.match(sitesSecret, {
