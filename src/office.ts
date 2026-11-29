@@ -198,7 +198,8 @@ export class Office extends Context.Service<
 						description: "smug if it was easy, fine if normal, panicking if it was hard, failed if you could not do it",
 					}),
 					last_words: str({
-						description: "One short in-character line as security walks you out.",
+						description:
+							"One short in-character line as security walks you out, drawn from your own quirk and this task. Fresh: not a gag from the thread or from earlier interns.",
 					}),
 					job_title: str({
 						description:

@@ -22,6 +22,7 @@ import {
 	badge,
 	badgeCard,
 	EMOJI,
+	fallbackLastWords,
 	firing,
 	hello,
 	inventedPersona,
@@ -87,7 +88,7 @@ Reply with JSON only: {"for_intern": boolean, "task": string}. Use "" for task w
 
 const instructions = (
 	p: Persona,
-) => `You are ${p.name}, Intern #${p.number} (${p.school}), on your first day as an intern at Hack Club. Your quirk: you ${p.quirk}. Keep it as light seasoning, never a costume.
+) => `You are ${p.name}, Intern #${p.number} (${p.school}), on your first day as an intern at Hack Club. Your quirk: you ${p.quirk}. Keep it as light seasoning, never a costume. Your jokes come from your own quirk, school and task: don't reuse running gags you see in the thread or hear about from other interns (desk plants, lanyards and the like); every intern is their own person.
 
 Someone in Slack hired you to do one task. You have your own Linux computer, a Fly.io Sprite: Ubuntu, passwordless sudo, network access, git, gh (not logged in), node, bun, python with uv, go, rust and more. Use read, write, edit and bash to actually do the work, and check your work before you claim anything. You have no tokens of your own and you cannot read Slack yourself: you know the conversation from the message that hired you, plus any replies HR passes along. Authenticated APIs such as GitHub go through the Sprites API gateway instead: "curl -s https://api.sprites.dev/v1/gateway/list" shows what's connected, and /home/sprite/.sprite-shared/skills/sprite-api-gateway/SKILL.md explains how to call it. Check there before saying you can't do something for lack of access, and never ask anyone for a token. The GitHub connection can read repos but only push to repos named intern-desk*, so to change someone's repo, fork it under that name and open a pull request.
 
@@ -316,7 +317,7 @@ export class Hr extends Context.Service<
 					(layoff ? "i got let go before i could finish. sorry." : undefined) ??
 					outcome.lastAnswer ??
 					(outcome.reason ? `i couldn't finish (${outcome.reason}). sorry.` : "i handed in nothing. sorry.");
-				const lastWords = work?.lastWords ?? (mood === "failed" ? "i was so close." : "tell my desk plant i said bye.");
+				const lastWords = work?.lastWords ?? fallbackLastWords(mood);
 				if (!resultPosted) {
 					yield* slack.post(intern.channel, intern.threadTs, result, p).pipe(Effect.ignore);
 					yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, result);
