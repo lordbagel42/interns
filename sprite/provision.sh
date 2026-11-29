@@ -48,5 +48,13 @@ npm install -g agent-browser >/dev/null 2>&1
 sudo ln -sf "$(npm prefix -g)/bin/agent-browser" /usr/local/bin/agent-browser
 agent-browser install --with-deps >/dev/null 2>&1
 
+log "semoji"
+# semoji finds a Hack Club Slack emoji from emojis.raygen.dev. The intern's emoji tool uses the same service.
+[ -f "$(dirname "$0")/semoji" ] && sudo install -m 0755 "$(dirname "$0")/semoji" /usr/local/bin/semoji
+
+log "semoji"
+# semoji finds a Hack Club Slack emoji from emojis.raygen.dev. The intern's emoji tool uses the same service.
+[ -f "$(dirname "$0")/semoji" ] && sudo install -m 0755 "$(dirname "$0")/semoji" /usr/local/bin/semoji
+
 touch /home/sprite/.intern-ready
 log "ready"
