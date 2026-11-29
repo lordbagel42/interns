@@ -13,11 +13,11 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { obj, opt, str } from "@earendil-works/pi-schema";
-import { WebClient } from "@slack/web-api";
 import { Context, Effect, Layer, Redacted, Schema, Semaphore } from "effect";
 import { SqlClient } from "effect/sql";
 import { AppConfig, settingsFile } from "./config.ts";
 import { Llm, PROVIDER } from "./llm.ts";
+import { GuardedWebClient } from "./off-limits.ts";
 import { type MessageEvent, Slack } from "./slack.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -87,7 +87,7 @@ export class BackOffice extends Context.Service<
 			const llm = yield* Llm;
 			const sql = yield* SqlClient.SqlClient;
 			const slack = yield* Slack;
-			const web = new WebClient(Redacted.value(slackToken), {
+			const web = new GuardedWebClient(Redacted.value(slackToken), {
 				retryConfig: { retries: 2, maxRetryTime: 10_000 },
 				timeout: 15_000,
 			});
