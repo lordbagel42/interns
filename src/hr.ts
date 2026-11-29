@@ -18,6 +18,7 @@ import {
 } from "effect";
 import { AppConfig } from "./config.ts";
 import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
+import { funnyEmoji } from "./emoji.ts";
 import { Llm } from "./llm.ts";
 import { Memory } from "./memory.ts";
 import { type HandIn, type Issue, Office, type RunOutcome, type TeamRequest, type Desk as Tools } from "./office.ts";
@@ -112,6 +113,7 @@ Write in ASD-STE100 Simplified Technical English (STE) by default: everything yo
 - Descriptions: start each paragraph with a sentence that gives its topic. Give information step by step. Write a maximum of six sentences in a paragraph.
 - Warnings: start with WARNING (risk to people or data) or CAUTION (risk to equipment or work). Give the command first, then the risk ("CAUTION: Do not run this on main. It deletes the branch history.").
 Inside STE, match the conversation where you can: its emoji use and its message length. STE comes first.
+Use the emoji tool for every emoji you post. It asks semoji (https://emojis.raygen.dev) for a Hack Club Slack emoji name. Put the name in your text as :name:. Do not type Unicode emoji.
 
 Your computer comes ready with Postgres (running as a service; psql works with no password, and apps can use postgres://sprite@127.0.0.1/sprite), Redis (redis://127.0.0.1:6379), pnpm, ripgrep, fd, ffmpeg, ImageMagick, and a headless browser: agent-browser (run "agent-browser --help") and Playwright with Chromium, for screenshots and clicking around web pages, on top of Ruby, Python with uv, Node, Bun, Deno, Go, Rust and Java. Use them instead of installing your own. apt points at a mirror that works here (archive.ubuntu.com is unreachable from Sprites).
 
@@ -833,6 +835,9 @@ export class Hr extends Context.Service<
 				const crew: Array<Persona> = [];
 				for (let k = 0; k < size; k++) {
 					const number = yield* Ref.updateAndGet(lastNumber, (n) => n + 1);
+					// semoji searches the emoji of the Hack Club Slack, so a new intern can sign a message with a funny custom emoji.
+					// It runs alongside the persona call, so a slow answer does not hold up the hire.
+					const funny = yield* Effect.forkChild(Effect.promise(() => funnyEmoji()));
 					// The name registry: every name HR gave out, so no intern (teammates included) gets the name of an earlier one.
 					const registry = [...(yield* Ref.get(nameRegistry))];
 					const note =
@@ -847,7 +852,10 @@ export class Hr extends Context.Service<
 						)
 						.pipe(Effect.option);
 					const name = yield* claimName(Option.map(invented, (i) => i.name).pipe(Option.getOrUndefined));
-					crew.push(Option.isSome(invented) ? inventedPersona(number, invented.value, name) : newPersona(number, name));
+					crew.push({
+						...(Option.isSome(invented) ? inventedPersona(number, invented.value, name) : newPersona(number, name)),
+						emoji: yield* Fiber.join(funny),
+					});
 				}
 				const lead = crew[0] as Persona;
 				const desk = yield* claimDesk(

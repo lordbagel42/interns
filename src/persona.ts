@@ -170,13 +170,17 @@ export const freshName = (used: ReadonlySet<string>, suggested?: string): string
 	return `${base}-${counter}`;
 };
 
-export const newPersona = (number: number, name: string): Persona => ({
+/** An intern's signature emoji, looked up on semoji, so a custom Hack Club emoji can sign the message. */
+export const newPersona = (number: number, name: string, emoji?: string): Persona => ({
 	name,
 	number,
-	emoji: pick(EMOJI),
+	emoji: emoji ?? pick(EMOJI),
 	quirk: pick(QUIRKS),
 	school: pick(SCHOOLS),
 });
+
+/** A Slack emoji name without colons. Custom names use lowercase letters, digits, `_`, `-` and `+`. */
+export const isEmojiName = (raw: string): boolean => /^[a-z0-9][a-z0-9_+-]{0,99}$/.test(raw.replaceAll(":", ""));
 
 /** Model-invented persona fields, made safe: a short name usable in a Sprite name and an emoji Slack knows. The name comes from `freshName`, which checks the registry. */
 export const inventedPersona = (
@@ -187,7 +191,7 @@ export const inventedPersona = (
 	return {
 		name,
 		number,
-		emoji: EMOJI.includes(invented.emoji.replaceAll(":", "")) ? invented.emoji.replaceAll(":", "") : pick(EMOJI),
+		emoji: isEmojiName(invented.emoji) ? invented.emoji.replaceAll(":", "").trim() : pick(EMOJI),
 		quirk:
 			invented.quirk
 				.trim()
