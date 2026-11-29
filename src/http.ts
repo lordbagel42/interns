@@ -115,20 +115,35 @@ const wall = HttpRouter.add(
 	}),
 );
 
-/** The web app (the Wall and transcripts), built from web/ into one self-contained page by `pnpm --dir web build`. */
+/**
+ * The web app (the front page, the Wall and transcripts), built from web/ into one self-contained page by
+ * `pnpm --dir web build`.
+ */
 const app = new URL("../web/dist/index.html", import.meta.url);
-const page = Effect.try(() => HttpServerResponse.html(readFileSync(app, "utf8"))).pipe(
-	Effect.orElseSucceed(() => HttpServerResponse.text("The web app isn't built.", { status: 503 })),
-);
+const page = Effect.gen(function* () {
+	const { ampWidgetUrl } = yield* AppConfig;
+	const html = yield* Effect.try(() => readFileSync(app, "utf8"));
+	const widget = Option.match(ampWidgetUrl, {
+		onNone: () => "",
+		onSome: (url) => `<script src="${encodeURI(url)}" async></script>`,
+	});
+	// After the first <head>, which no inlined script comes before.
+	return HttpServerResponse.html(html.replace("<head>", () => `<head>${widget}`));
+}).pipe(Effect.orElseSucceed(() => HttpServerResponse.text("The web app isn't built.", { status: 503 })));
+/** The same page where search engines are told to stay out: this Slack's interns, and addresses whose key is a secret. */
+const privatePage = Effect.map(page, HttpServerResponse.setHeader("x-robots-tag", "noindex"));
 
-/** The Wall of Former Interns, public. */
+/** The front page: what this is, and how to run your own. */
 const home = HttpRouter.add("GET", "/", page);
 
+/** The Wall of Former Interns. Anyone with the address may read it. */
+const wallPage = HttpRouter.add("GET", "/wall", privatePage);
+
 /** An intern's read-only transcript. The URL's key is the only thing that grants access. */
-const watch = HttpRouter.add("GET", "/interns/:key", page);
+const watch = HttpRouter.add("GET", "/interns/:key", privatePage);
 
 /** A team's board, through any teammate's transcript key. */
-const teamPage = HttpRouter.add("GET", "/teams/:key", page);
+const teamPage = HttpRouter.add("GET", "/teams/:key", privatePage);
 
 const transcript = HttpRouter.add(
 	"GET",
@@ -174,6 +189,9 @@ const transcript = HttpRouter.add(
 
 const health = HttpRouter.add("GET", "/healthz", HttpServerResponse.text("ok"));
 
+/** The front page may be indexed; what it shows of this Slack's interns comes from /api, which crawlers skip. */
+const robots = HttpRouter.add("GET", "/robots.txt", HttpServerResponse.text("User-agent: *\nDisallow: /api/\n"));
+
 /** The intern-mail Worker's note that an intern got mail. */
 const mailArrived = HttpRouter.add(
 	"POST",
@@ -190,6 +208,8 @@ export const Routes = Layer.mergeAll(
 	slackInteractivity,
 	wall,
 	home,
+	wallPage,
+	robots,
 	watch,
 	teamPage,
 	transcript,

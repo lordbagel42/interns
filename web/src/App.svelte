@@ -73,10 +73,10 @@ onMount(() => {
 <div class="min-h-dvh">
 	<header class="sticky top-0 z-20 border-b bg-background/80 backdrop-blur-md">
 		<div class="mx-auto flex h-14 max-w-6xl items-center gap-3 px-4 sm:px-6">
-			<div class="flex items-center gap-2 text-sm font-medium">
+			<a href="/" class="flex items-center gap-2 text-sm font-medium">
 				<span class="grid size-6 place-items-center rounded-md bg-foreground text-background"><IdCardIcon class="size-3.5" /></span>
-				Intern HR
-			</div>
+				Disposable Interns
+			</a>
 			<span class="text-muted-foreground/40">/</span>
 			<span class="truncate text-sm text-muted-foreground">
 				{#if data}{data.intern.name} <span class="hidden sm:inline">· Intern #{data.intern.number.toLocaleString("en-US")}</span>{:else}Transcript{/if}

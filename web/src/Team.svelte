@@ -66,7 +66,7 @@ async function poll() {
 		const lead = next.team.members.find((m) => m.coordinator);
 		data = next;
 		now = Date.now();
-		document.title = `${lead?.name ?? next.intern.name}'s team · Intern HR`;
+		document.title = `${lead?.name ?? next.intern.name}'s team · Disposable Interns`;
 		if (lead && lead.key !== key) {
 			key = lead.key;
 			return poll();
@@ -125,7 +125,7 @@ const STATE_NOTE: Partial<Record<BoardTask["state"], string>> = {
 		<div class="mx-auto flex h-14 max-w-6xl items-center gap-3 px-4 sm:px-6">
 			<a href="/" class="flex items-center gap-2 text-sm font-medium">
 				<span class="grid size-6 place-items-center rounded-md bg-foreground text-background"><IdCardIcon class="size-3.5" /></span>
-				Intern HR
+				Disposable Interns
 			</a>
 			<span class="text-muted-foreground/40">/</span>
 			<span class="truncate text-sm text-muted-foreground">{coordinator ? `${coordinator.name}'s team` : "Team board"}</span>
