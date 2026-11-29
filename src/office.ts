@@ -13,7 +13,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
-import { obj, oneOf, str } from "@earendil-works/pi-schema";
+import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { SpritesClient } from "@fly/sprites";
 import { createSpritesExtension, SpritesEnvPool } from "@flydotio/pi-durable-sprites";
 import { systemPrompt } from "@openuidev/channels/slack";
@@ -21,7 +21,7 @@ import { Context, Effect, Layer, Redacted, Schema } from "effect";
 import { AppConfig } from "./config.ts";
 import { Llm, PROVIDER } from "./llm.ts";
 import type { Mood } from "./persona.ts";
-import { type Step, toSteps } from "./timeline.ts";
+import { describeStep, type Step, statsOf, toSteps } from "./timeline.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -78,6 +78,8 @@ export type Desk = {
 	handIn(work: HandIn): void;
 	/** Posts a file from the intern's computer in the Slack thread. Rejects with a reason the intern can act on. */
 	share(filename: string, data: Uint8Array, comment: string): Promise<void>;
+	/** HR's facts about the intern: who they are, their shift clock, their desk and its health, as text. */
+	whoami(): Promise<string>;
 	/** Sends a bug report to the maintainers. Resolves to its ID, or undefined when it could not be sent. */
 	report(issue: Issue): Promise<string | undefined>;
 	/** Posts an OpenUI card in the thread. Resolves to what the intern hears back: posted, or the program's errors. */
@@ -303,10 +305,67 @@ export class Office extends Context.Service<
 				},
 			});
 
+			/** Everything a conversation has been told, thought, said and run, oldest first. */
+			const stepsOf = async (conversationId: number) => {
+				const c = await harness.conversation(conversationId as ConversationId, context);
+				if (!c) throw new Error(`no conversation ${conversationId}`);
+				// Pages come newest first; a shift is a few hundred entries at most.
+				const newestFirst = [];
+				let cursor: Parameters<typeof c.entries>[2];
+				do {
+					const page = await c.entries({}, 200, cursor, context);
+					newestFirst.push(...page.items);
+					cursor = page.next;
+				} while (cursor !== undefined && newestFirst.length < 2000);
+				return toSteps(newestFirst.reverse());
+			};
+
+			const myStats = defineTool({
+				name: "my_stats",
+				description:
+					"Look at yourself: which model is serving you, tokens used and tokens per second, response times, cost, your tool calls and errors, how long you've been on the clock and how much of the shift is left, and your computer's health. Use it when someone asks about you, or to check your own speed and budget.",
+				parameters: obj({}),
+				execute: async (_args, api) => {
+					const steps = await stepsOf(api.conversationId);
+					const hr = await desks
+						.get(api.conversationId)
+						?.whoami()
+						.catch(() => undefined);
+					return {
+						output: [{ type: "text", text: `${hr ?? "HR has nothing on file right now."}\n\n${statsOf(steps)}` }],
+					};
+				},
+			});
+
+			const myHistory = defineTool({
+				name: "my_history",
+				description:
+					"Read your own session history as it's stored: every message you were given, your thinking and replies, and each tool call with its arguments, result and duration, across all your shifts. Newest last. Use it to check what you actually did or were told earlier, especially after a rehire or a restart.",
+				parameters: obj({
+					back: opt(
+						int({ description: "How many steps back from the newest to start at; 0 (default) ends at the newest." }),
+					),
+					count: opt(int({ description: "How many steps to return, 1 to 100 (default 30)." })),
+				}),
+				execute: async (args, api) => {
+					const steps = await stepsOf(api.conversationId);
+					const count = Math.min(100, Math.max(1, args.count ?? 30));
+					const end = Math.max(0, steps.length - Math.max(0, args.back ?? 0));
+					const page = steps.slice(Math.max(0, end - count), end);
+					const header = `Steps ${end - page.length + 1}-${end} of ${steps.length}.`;
+					return { output: [{ type: "text", text: [header, ...page.map(describeStep)].join("\n") }] };
+				},
+			});
+
 			const registry = createRegistry();
 			registry.install(CodingTools);
 			registry.install(createSpritesExtension());
-			registry.install(defineExtension({ name: "intern", tools: [say, shareFile, handIn, reportIssue, card, recall] }));
+			registry.install(
+				defineExtension({
+					name: "intern",
+					tools: [say, shareFile, handIn, reportIssue, myStats, myHistory, card, recall],
+				}),
+			);
 			const openui = openuiFiles();
 			if (!openui["server.mjs"]) yield* Effect.logWarning("sprite/openui isn't built; desks get no dashboard kit");
 
