@@ -9,6 +9,7 @@ export type Persona = {
 
 export type Mood = "smug" | "fine" | "panicking" | "failed";
 
+/** Names for the fallback hire. HR gives each intern a new name, so this list never repeats a name. */
 const NAMES = [
 	"Brayden",
 	"Kaylee",
@@ -34,6 +35,78 @@ const NAMES = [
 	"Jordyn",
 	"Landon",
 	"Ainsley",
+	"Bennett",
+	"Callum",
+	"Delia",
+	"Ellis",
+	"Fern",
+	"Grady",
+	"Hallie",
+	"Ivo",
+	"Jessa",
+	"Keaton",
+	"Lorna",
+	"Miles",
+	"Nadia",
+	"Owen",
+	"Perry",
+	"Quinn",
+	"Rosalind",
+	"Silas",
+	"Tessa",
+	"Ulric",
+	"Vera",
+	"Wade",
+	"Xenia",
+	"Yara",
+	"Zane",
+	"Arden",
+	"Blythe",
+	"Cyrus",
+	"Dario",
+	"Esme",
+	"Foster",
+	"Greta",
+	"Hollis",
+	"Ingrid",
+	"Jonas",
+	"Katia",
+	"Lachlan",
+	"Marisol",
+	"Nico",
+	"Opal",
+	"Pia",
+	"Reeve",
+	"Sonora",
+	"Thane",
+	"Ursa",
+	"Vance",
+	"Willa",
+	"Yannick",
+	"Zora",
+	"Ambrose",
+	"Bettina",
+	"Clive",
+	"Dorit",
+	"Emory",
+	"Frida",
+	"Gideon",
+	"Hesper",
+	"Isolde",
+	"Jarrah",
+	"Kiran",
+	"Leona",
+	"Mercer",
+	"Neve",
+	"Orson",
+	"Petra",
+	"Quilla",
+	"Roland",
+	"Saoirse",
+	"Teodor",
+	"Uma",
+	"Viggo",
+	"Wren",
 ];
 
 export const EMOJI = [
@@ -76,26 +149,43 @@ export const SCHOOLS = [
 
 const pick = <T>(xs: readonly T[]): T => xs[Math.floor(Math.random() * xs.length)] as T;
 
-export const newPersona = (number: number): Persona => ({
-	name: pick(NAMES),
+/** One word, no character that Slack or a Sprite name cannot take. */
+const tidy = (raw: string): string => (raw.trim().split(/\s+/)[0] ?? "").replace(/[^\p{L}\p{N}'-]/gu, "").slice(0, 20);
+
+/**
+ * The name for a new intern. HR keeps a registry of every name it gave out, so the same name never comes back. A
+ * suggested name wins when it is free. Otherwise the fallback pool gives the next free name.
+ */
+export const freshName = (used: ReadonlySet<string>, suggested?: string): string => {
+	const taken = new Set([...used].map((name) => name.toLowerCase()));
+	const free = (name: string) => name.length > 0 && !taken.has(name.toLowerCase());
+	const wanted = suggested === undefined ? "" : tidy(suggested);
+	if (free(wanted)) return wanted;
+	const spare = NAMES.find((name) => free(name));
+	if (spare) return spare;
+	// Every name is in the registry. A counter keeps the new name apart from all of them.
+	const base = wanted || (NAMES[0] as string);
+	let counter = 2;
+	while (!free(`${base}-${counter}`)) counter += 1;
+	return `${base}-${counter}`;
+};
+
+export const newPersona = (number: number, name: string): Persona => ({
+	name,
 	number,
 	emoji: pick(EMOJI),
 	quirk: pick(QUIRKS),
 	school: pick(SCHOOLS),
 });
 
-/** Model-invented persona fields, made safe: a short name usable in a Sprite name and an emoji Slack knows. */
+/** Model-invented persona fields, made safe: a short name usable in a Sprite name and an emoji Slack knows. The name comes from `freshName`, which checks the registry. */
 export const inventedPersona = (
 	number: number,
 	invented: { name: string; emoji: string; quirk: string; school: string },
+	name: string,
 ): Persona => {
-	const name = invented.name
-		.trim()
-		.split(/\s+/)[0]
-		?.replace(/[^\p{L}\p{N}'-]/gu, "")
-		.slice(0, 20);
 	return {
-		name: name || pick(NAMES),
+		name,
 		number,
 		emoji: EMOJI.includes(invented.emoji.replaceAll(":", "")) ? invented.emoji.replaceAll(":", "") : pick(EMOJI),
 		quirk:

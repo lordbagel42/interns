@@ -24,6 +24,7 @@ import {
 	EMOJI,
 	fallbackLastWords,
 	firing,
+	freshName,
 	hello,
 	inventedPersona,
 	type Mood,
@@ -68,7 +69,7 @@ const Invented = Schema.Struct({
 
 const PERSONA_PROMPT = `You cast a new throwaway AI intern for "Intern HR", a running Slack joke where an intern is hired for one task and fired right after.
 Invent one intern who fits the conversation's vibe and the task.
-- name: one first name. Fresh and specific; avoid the usual AI picks (Alex, Sam, Jordan, Taylor, Max, Nova).
+- name: one first name. Fresh and specific; avoid the usual AI picks (Alex, Sam, Jordan, Taylor, Max, Nova). Never use a name that HR gave an earlier intern.
 - quirk: a light comedic trait that completes "your quirk: you ...", like: ${QUIRKS.slice(0, 4).join("; ")}.
 - school: a short, funny background, like: ${SCHOOLS.slice(0, 4).join("; ")}.
 - emoji: exactly one of: ${EMOJI.join(", ")}.
@@ -173,6 +174,14 @@ export class Hr extends Context.Service<
 			const onShift = yield* Ref.make(0);
 			// Numbers are handed out when hiring starts, so two hires in flight never share one.
 			const lastNumber = yield* Ref.make((yield* interns.nextNumber) - 1);
+			// Every name HR gave out. A new intern never takes a name from this registry.
+			const nameRegistry = yield* Ref.make(new Set((yield* interns.all).map((i) => i.name.toLowerCase())));
+			/** Takes a new name and records it in one step, so two hires at the same time cannot get the same name. */
+			const claimName = (suggested?: string): Effect.Effect<string> =>
+				Ref.modify(nameRegistry, (taken) => {
+					const name = freshName(taken, suggested);
+					return [name, new Set(taken).add(name.toLowerCase())] as const;
+				});
 			/** When each working intern's current stint began. */
 			const stints = new Map<number, number>();
 			/** Working interns someone let go early, with why for the pink slip; their shift ends without blame. */
@@ -714,16 +723,23 @@ export class Hr extends Context.Service<
 				const welcomeTs = yield* slack.post(event.channel, threadTs, welcome).pipe(Effect.orElseSucceed(() => ""));
 				const lines = yield* slack.context(event.channel, event.thread_ts);
 				const number = yield* Ref.updateAndGet(lastNumber, (n) => n + 1);
-				const persona = yield* llm
+				// The name registry: every name HR gave out, so no intern gets the name of an earlier one.
+				const registry = [...(yield* Ref.get(nameRegistry))];
+				const note =
+					registry.length === 0
+						? "No intern has a name yet. Pick any name."
+						: `Earlier interns have these names. Do not use one of them:\n${registry.slice(-80).join(", ")}`;
+				const invented = yield* llm
 					.json(
 						Invented,
 						PERSONA_PROMPT,
-						`The task: ${task}\n\nThe conversation, oldest first:\n${transcript(lines.slice(-15))}`,
+						`The task: ${task}\n\n${note}\n\nThe conversation, oldest first:\n${transcript(lines.slice(-15))}`,
 					)
-					.pipe(
-						Effect.map((invented) => inventedPersona(number, invented)),
-						Effect.orElseSucceed(() => newPersona(number)),
-					);
+					.pipe(Effect.option);
+				const name = yield* claimName(Option.map(invented, (i) => i.name).pipe(Option.getOrUndefined));
+				const persona = Option.isSome(invented)
+					? inventedPersona(number, invented.value, name)
+					: newPersona(number, name);
 				const desk = yield* claimDesk(
 					number,
 					slack.post(event.channel, threadTs, "Desks are still being set up. Hang tight.").pipe(Effect.ignore),
