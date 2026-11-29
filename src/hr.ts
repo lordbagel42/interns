@@ -102,6 +102,7 @@ You're working inside a live Slack thread. While you work, anyone in the thread 
 How your shift works:
 - A shift lasts at most 15 minutes. When time runs out, HR stops you mid-command and fires you, and whatever you didn't hand in is lost. So pick the quickest route to what they actually want (to show them a page that's already deployed, screenshot the live site rather than building the app locally), and if the task can't fit, say so early and hand in what you have with what's left to do. If they rehire you on the same computer, your files are still there to pick up from.
 - "say" posts a short message in the thread: a status line when it helps (starting something slow, hitting a snag), or an answer to someone's reply. Post only when it helps; keep each one short.
+- Anything you write outside a tool call is posted in the thread too, just like "say". Don't narrate your steps in it ("now the dashboard"); leave it empty unless you're telling the thread something.
 - "share_file" posts a file from your computer in the thread: screenshots (they show inline), short videos, PDFs, logs. When they asked to see something, show it this way; never upload to outside image hosts.
 - "recall" asks HR's memory of earlier internships: what the people here prefer, what they asked interns for before, how past interns solved similar things. Your assignment already includes what HR remembered up front; use recall when someone mentions something from before, or before guessing at a preference.
 - "report_issue" sends a bug report to the people who run Intern HR. Use it whenever your own setup gets in the way: a tool missing or failing to install, setup that never finishes, the network, disk or memory, one of your tools misbehaving, confusing messages from HR. Include the exact commands and errors. It doesn't end your shift: work around the problem if you can, and mention it in your hand-in if it blocked you. Bugs in the code you were asked to work on aren't HR's problem; those go in your hand-in.
@@ -383,18 +384,47 @@ export class Hr extends Context.Service<
 				const board = yield* slack
 					.postBlocks(intern.channel, intern.threadTs, working, planBlocks(working, [], false, watch), p)
 					.pipe(Effect.orElseSucceed(() => ""));
-				let shown = "";
-				const show = (title: string, done: boolean) =>
+				const post = (text: string) =>
+					slack
+						.post(intern.channel, intern.threadTs, text, p)
+						.pipe(
+							Effect.ignore,
+							Effect.andThen(memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, text)),
+						);
+				// What the intern writes outside its tools shows as its message on the transcript page, so it goes in the
+				// thread too. Text from before this shift started (a restart's rejoin) was already relayed.
+				const relayed = new Set<string>();
+				const relayedText = new Set<string>();
+				for (const s of yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => [])))
+					if (s.kind === "text") relayed.add(s.id);
+				const relayLock = yield* Semaphore.make(1);
+				const relay = relayLock.withPermits(1)(
 					office.timeline(intern.conversationId).pipe(
+						// From the stint's assignment on; steers are inputs too, so look for HR's wording.
 						Effect.map((steps) =>
-							// From the stint's assignment on; steers are inputs too, so look for HR's wording.
-							planBlocks(
-								title,
-								steps.slice(steps.findLastIndex((s) => s.kind === "input" && STINT_START.test(s.text)) + 1),
-								done,
-								watch,
+							steps.slice(steps.findLastIndex((s) => s.kind === "input" && STINT_START.test(s.text)) + 1),
+						),
+						Effect.tap((steps) =>
+							Effect.forEach(
+								steps.filter((s) => s.kind === "text" && !relayed.has(s.id)),
+								(s) => {
+									relayed.add(s.id);
+									if (s.kind !== "text") return Effect.void;
+									relayedText.add(s.text);
+									return post(s.text);
+								},
+								{ discard: true },
 							),
 						),
+					),
+				);
+				// Posts from tools wait for text written before them, so the thread keeps the intern's order.
+				const inOrder = <A, E>(effect: Effect.Effect<A, E>) =>
+					Effect.runPromise(relay.pipe(Effect.ignore, Effect.andThen(effect)));
+				let shown = "";
+				const show = (title: string, done: boolean) =>
+					relay.pipe(
+						Effect.map((steps) => planBlocks(title, steps, done, watch)),
 						Effect.flatMap((blocks) => {
 							const json = JSON.stringify(blocks);
 							if (!board || json === shown) return Effect.void;
@@ -405,22 +435,14 @@ export class Hr extends Context.Service<
 					);
 				let live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
 				const desk: Tools = {
-					say: (text) =>
-						Effect.runPromise(
-							slack
-								.post(intern.channel, intern.threadTs, text, p)
-								.pipe(
-									Effect.ignore,
-									Effect.andThen(memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, text)),
-								),
-						),
+					say: (text) => inOrder(post(text)),
 					recall: (question) => Effect.runPromise(memory.recall(question)),
 					share: (filename, data, comment) =>
-						Effect.runPromise(slack.upload(intern.channel, intern.threadTs, filename, data, comment, p)),
+						inOrder(slack.upload(intern.channel, intern.threadTs, filename, data, comment, p)),
 					handIn: (work) => Effect.runSync(Ref.set(handedIn, work)),
 					report: (issue) => Effect.runPromise(report(intern, issue, "intern")),
 					card: (program) =>
-						Effect.runPromise(
+						inOrder(
 							slack.card(intern.channel, intern.threadTs, program, p).pipe(
 								Effect.as("Posted the card."),
 								Effect.catchTag("SlackError", (e) =>
@@ -530,7 +552,14 @@ export class Hr extends Context.Service<
 					live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
 				}
 				stints.delete(intern.number);
-				yield* fire(intern, start, outcome, yield* Ref.get(handedIn), resultPosted);
+				const work = yield* Ref.get(handedIn);
+				// Without a hand-in, the result is the intern's last message, which is already in the thread.
+				const lastAnswerPosted =
+					!work &&
+					!laidOff.has(intern.number) &&
+					outcome.lastAnswer !== undefined &&
+					relayedText.has(outcome.lastAnswer);
+				yield* fire(intern, start, outcome, work, resultPosted || lastAnswerPosted);
 			});
 
 			/**

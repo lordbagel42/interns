@@ -122,7 +122,15 @@ onMount(() => {
 					{#if row.type === "run"}
 						<Run run={row} live={working && row.id === lastRun} />
 					{:else if row.type === "said"}
-						<ChatMessage id={row.id} who={data.intern.name} text={row.step.text} at={row.step.at} {start} intern />
+						<ChatMessage
+							id={row.id}
+							who={data.intern.name}
+							text={row.step.text}
+							at={row.step.at}
+							{start}
+							intern
+							tag="posted in Slack"
+						/>
 					{:else if row.type === "post"}
 						<ChatMessage id={row.id} who={data.intern.name} text={row.text} at={row.step.at} {start} intern tag="posted in Slack" />
 					{:else}

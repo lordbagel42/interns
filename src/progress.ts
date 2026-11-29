@@ -15,7 +15,7 @@ export const watchLink = (url: string, name: string): KnownBlock => ({
 
 /**
  * A stint's steps as Slack thinking steps: one plan block whose tasks are the intern's tool calls, each with the thought
- * that led to it and what it returned. Status lines from `say` are already in the thread, so they are left out.
+ * that led to it and what it returned. Status lines from `say` and text the intern writes outside its tools are posted in the thread on their own, so they are left out.
  */
 export const planBlocks = (
 	title: string,
