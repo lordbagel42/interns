@@ -624,14 +624,17 @@ export class Hr extends Context.Service<
 			 * One Slack message per team listing its teammates, edited as they join and leave, instead of a badge, hello,
 			 * result, pink slip and last words from each. Lost on restart; a new message starts then.
 			 */
-			const rosters = new Map<number, { ts: string; lines: Map<number, string> }>();
+			const rosters = new Map<number, { thread: string; ts: string; lines: Map<number, string> }>();
 			const rosterLock = yield* Semaphore.make(1);
 			const roster = (mate: Intern, line: string) =>
 				rosterLock
 					.withPermits(1)(
 						Effect.gen(function* () {
 							const team = mate.team as number;
-							const r = rosters.get(team) ?? { ts: "", lines: new Map<number, string>() };
+							// A rehired team works in a new thread, under a new roster.
+							const thread = `${mate.channel}:${mate.threadTs}`;
+							const known = rosters.get(team);
+							const r = known?.thread === thread ? known : { thread, ts: "", lines: new Map<number, string>() };
 							rosters.set(team, r);
 							r.lines.set(mate.number, line);
 							const gone = [...r.lines.values()].filter((l) => l.startsWith(":no_entry:")).length;
@@ -1244,26 +1247,68 @@ export class Hr extends Context.Service<
 			});
 
 			/** A coordinator's hire_teammate: a new intern at the coordinator's desk, working on `job`. */
+			/** Hands out a coordinator's former teammates one at a time, so parallel hires never bring back the same one. */
+			const formerLock = yield* Semaphore.make(1);
+			/** Claims a former teammate of the coordinator who is off the clock; none when every one is back. */
+			const claimFormer = (coordinator: Intern) =>
+				formerLock.withPermits(1)(
+					Effect.gen(function* () {
+						const former = (yield* interns.onTeam(coordinator.number)).find(
+							(i) => i.number !== coordinator.number && i.status === "fired",
+						);
+						if (former) yield* interns.update(former.number, { status: "working" });
+						return former;
+					}),
+				);
+
+			/**
+			 * One teammate for a coordinator: their former teammate back if one is off the clock (a rehired coordinator gets
+			 * their old team back), otherwise a new intern.
+			 */
 			const hireOne = (coordinator: Intern, job: string) =>
 				Effect.gen(function* () {
-					const crew = yield* interns.onTeam(coordinator.number);
 					const team = teams.get(coordinator.number);
 					const lines = yield* slack.context(coordinator.channel, coordinator.threadTs);
-					const persona = yield* cast(job, lines);
-					const mate = yield* onboard(persona, {
-						sprite: coordinator.sprite,
-						channel: coordinator.channel,
-						threadTs: coordinator.threadTs,
-						requester: coordinator.requester,
-						team: coordinator.number,
-						supervisor: `${coordinator.name} (coordinator)`,
-					});
+					const former = yield* claimFormer(coordinator);
+					let mate: Intern;
+					if (former) {
+						if (former.sprite !== coordinator.sprite) yield* office.move(former.conversationId, coordinator.sprite);
+						yield* office.brief(former.conversationId, instructions(personaOf(former))).pipe(Effect.ignore);
+						mate = {
+							...former,
+							sprite: coordinator.sprite,
+							status: "working",
+							channel: coordinator.channel,
+							threadTs: coordinator.threadTs,
+							requester: coordinator.requester,
+							rehires: former.rehires + 1,
+						};
+						yield* interns.update(mate.number, {
+							sprite: mate.sprite,
+							channel: mate.channel,
+							threadTs: mate.threadTs,
+							requester: mate.requester,
+							rehires: mate.rehires,
+						});
+						yield* Effect.logInfo(`rehired ${badge(personaOf(mate))} onto team #${coordinator.number}`);
+					} else
+						mate = yield* onboard(yield* cast(job, lines), {
+							sprite: coordinator.sprite,
+							channel: coordinator.channel,
+							threadTs: coordinator.threadTs,
+							requester: coordinator.requester,
+							team: coordinator.number,
+							supervisor: `${coordinator.name} (coordinator)`,
+						});
+					const persona = personaOf(mate);
 					yield* roster(
 						mate,
-						`:${mate.emoji}: ${badge(personaOf(mate))} <${watchUrl(mate)}|is working>: ${job.split("\n")[0]?.slice(0, 100)}`,
+						`:${mate.emoji}: ${badge(persona)}${former ? " (back again)" : ""} <${watchUrl(mate)}|is working>: ${job.split("\n")[0]?.slice(0, 100)}`,
 					);
-					const everyone = [...crew, mate].map(personaOf);
-					const input = `${coordinator.name} (Intern #${coordinator.number}), the coordinator of this task, hired you to help with it.
+					const everyone = (yield* interns.onTeam(coordinator.number))
+						.filter((i) => i.status === "working" || i.number === mate.number)
+						.map(personaOf);
+					const input = `${former ? "You've been rehired! " : ""}${coordinator.name} (Intern #${coordinator.number}), the coordinator of this task, ${former ? "brought you back" : "hired you"} to help with it.
 
 Your part: ${job}
 
@@ -1273,7 +1318,7 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 						Effect.forkDetach(),
 					);
 					team?.shifts.push(fiber);
-					return `${persona.name} (Intern #${persona.number})`;
+					return `${persona.name} (Intern #${persona.number})${former ? ", back from your old team" : ""}`;
 				}).pipe(
 					Effect.catchCause((cause) => Effect.logError("hiring a teammate failed", cause).pipe(Effect.as(undefined))),
 				);
