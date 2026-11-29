@@ -6,12 +6,16 @@ import { Llm } from "./llm.ts";
 import { type HandIn, type NoDesk, Office, type OfficeError, type RunOutcome } from "./office.ts";
 import {
 	badge,
+	EMOJI,
 	firing,
 	hello,
+	inventedPersona,
 	type Mood,
 	newPersona,
 	onboarding,
 	type Persona,
+	QUIRKS,
+	SCHOOLS,
 	spriteName,
 	welcomeBack,
 } from "./persona.ts";
@@ -25,6 +29,21 @@ const Triage = Schema.Struct({
 	for_intern: Schema.Boolean,
 	task: Schema.String,
 });
+
+const Invented = Schema.Struct({
+	name: Schema.String,
+	emoji: Schema.String,
+	quirk: Schema.String,
+	school: Schema.String,
+});
+
+const PERSONA_PROMPT = `You cast a new throwaway AI intern for "Intern HR", a running Slack joke where an intern is hired for one task and fired right after.
+Invent one intern who fits the conversation's vibe and the task.
+- name: one first name. Fresh and specific; avoid the usual AI picks (Alex, Sam, Jordan, Taylor, Max, Nova).
+- quirk: a light comedic trait that completes "your quirk: you ...", like: ${QUIRKS.slice(0, 4).join("; ")}.
+- school: a short, funny background, like: ${SCHOOLS.slice(0, 4).join("; ")}.
+- emoji: exactly one of: ${EMOJI.join(", ")}.
+Reply with JSON only: {"name": string, "emoji": string, "quirk": string, "school": string}.`;
 
 const TRIAGE_PROMPT = `You screen Slack messages for "Intern HR", a bot that hires a throwaway AI intern (with its own Linux computer) to do a task.
 Decide whether the message is asking an intern to do something now. "intern come fix this", "hey intern, summarize this thread", "can an intern check why CI fails" are requests. Talking about interns ("our intern program", "I was an intern at Google", "the intern did great") is not.
@@ -291,7 +310,17 @@ export class Hr extends Context.Service<
 				const welcome = onboarding();
 				const desk = yield* slack.post(event.channel, threadTs, welcome).pipe(Effect.orElseSucceed(() => ""));
 				const lines = yield* slack.context(event.channel, event.thread_ts);
-				const persona = newPersona(yield* Ref.updateAndGet(lastNumber, (n) => n + 1));
+				const number = yield* Ref.updateAndGet(lastNumber, (n) => n + 1);
+				const persona = yield* llm
+					.json(
+						Invented,
+						PERSONA_PROMPT,
+						`The task: ${task}\n\nThe conversation, oldest first:\n${transcript(lines.slice(-15))}`,
+					)
+					.pipe(
+						Effect.map((invented) => inventedPersona(number, invented)),
+						Effect.orElseSucceed(() => newPersona(number)),
+					);
 				const sprite = spriteName(persona);
 				const conversationId = yield* makeRoom(office.hire(sprite, instructions(persona)));
 				const intern: Intern = {

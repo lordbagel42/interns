@@ -36,7 +36,7 @@ const NAMES = [
 	"Ainsley",
 ];
 
-const EMOJI = [
+export const EMOJI = [
 	"tada",
 	"nerd_face",
 	"pleading_face",
@@ -51,7 +51,7 @@ const EMOJI = [
 	"sparkles",
 ];
 
-const QUIRKS = [
+export const QUIRKS = [
 	"slips into LinkedIn-speak (synergy, circle back, thrilled to announce)",
 	"leans on emoji a little too much",
 	"keeps hinting about a return offer",
@@ -64,7 +64,7 @@ const QUIRKS = [
 	"brought a 40-slide deck about themselves and references it",
 ];
 
-const SCHOOLS = [
+export const SCHOOLS = [
 	"6-week bootcamp grad",
 	"sophomore, undeclared",
 	"self-taught from YouTube",
@@ -84,10 +84,40 @@ export const newPersona = (number: number): Persona => ({
 	school: pick(SCHOOLS),
 });
 
+/** Model-invented persona fields, made safe: a short name usable in a Sprite name and an emoji Slack knows. */
+export const inventedPersona = (
+	number: number,
+	invented: { name: string; emoji: string; quirk: string; school: string },
+): Persona => {
+	const name = invented.name
+		.trim()
+		.split(/\s+/)[0]
+		?.replace(/[^\p{L}\p{N}'-]/gu, "")
+		.slice(0, 20);
+	return {
+		name: name || pick(NAMES),
+		number,
+		emoji: EMOJI.includes(invented.emoji.replaceAll(":", "")) ? invented.emoji.replaceAll(":", "") : pick(EMOJI),
+		quirk:
+			invented.quirk
+				.trim()
+				.replace(/^you\s+/i, "")
+				.slice(0, 200) || pick(QUIRKS),
+		school: invented.school.trim().slice(0, 140) || pick(SCHOOLS),
+	};
+};
+
 export const badge = (p: Persona) => `${p.name} (Intern #${p.number.toLocaleString("en-US")})`;
 
 /** Sprite names allow lowercase letters, digits and dashes. */
-export const spriteName = (p: Persona) => `intern-${p.name.toLowerCase()}-${p.number}`;
+export const spriteName = (p: Persona) =>
+	`intern-${
+		p.name
+			.normalize("NFKD")
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, "-")
+			.replace(/^-+|-+$/g, "") || "intern"
+	}-${p.number}`;
 
 export const hello = (p: Persona) =>
 	pick([
