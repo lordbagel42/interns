@@ -7,12 +7,15 @@ COPY web ./
 RUN pnpm build
 
 FROM node:24-bookworm-slim
+ADD https://github.com/benbjohnson/litestream/releases/download/v0.5.17/litestream-0.5.17-linux-x86_64.deb /tmp/litestream.deb
+RUN dpkg -i /tmp/litestream.deb && rm /tmp/litestream.deb
 WORKDIR /app
 RUN corepack enable
 COPY package.json pnpm-lock.yaml ./
 RUN CI=true pnpm install --frozen-lockfile --prod
 COPY src ./src
 COPY sprite ./sprite
+COPY litestream.yml /etc/litestream.yml
 COPY --from=web /web/dist ./web/dist
 ENV NODE_ENV=production DATA_DIR=/data PORT=8080
-CMD ["node", "src/main.ts"]
+CMD ["litestream", "replicate"]

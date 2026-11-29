@@ -1,0 +1,25 @@
+# Streams both SQLite databases on the volume to R2, and restores them from there when the volume is empty.
+# Credentials come from LITESTREAM_ACCESS_KEY_ID and LITESTREAM_SECRET_ACCESS_KEY.
+exec: node src/main.ts
+
+snapshot:
+  interval: 6h
+  retention: 168h
+
+dbs:
+  - path: /data/front-desk.sqlite
+    restore-if-db-not-exists: true
+    replica:
+      type: s3
+      bucket: intern-front-desk-backups
+      path: front-desk
+      endpoint: https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com
+      region: auto
+  - path: /data/pi.sqlite
+    restore-if-db-not-exists: true
+    replica:
+      type: s3
+      bucket: intern-front-desk-backups
+      path: pi
+      endpoint: https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com
+      region: auto
