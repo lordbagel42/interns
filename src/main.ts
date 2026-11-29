@@ -1,3 +1,4 @@
+import "./telemetry.ts";
 import { createServer } from "node:http";
 import { NodeHttpServer, NodeRuntime } from "@effect/platform-node";
 import { Effect, Layer } from "effect";
