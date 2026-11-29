@@ -1,6 +1,9 @@
 app = "intern-front-desk"
 primary_region = "sjc"
 
+# A deploy lets the interns' running tool calls finish before the front desk stops (src/drain.ts waits up to 240 s).
+kill_timeout = 300
+
 [build]
 
 [mounts]

@@ -18,9 +18,10 @@ import { createSpritesExtension, SpritesEnvPool } from "@flydotio/pi-durable-spr
 import { systemPrompt } from "@openuidev/channels/slack";
 import { Context, Effect, Layer, Redacted, Schema } from "effect";
 import { AppConfig } from "./config.ts";
+import { makeDrain } from "./drain.ts";
 import type { Subscription, WatchRequest } from "./github.ts";
-import { Llm, PROVIDER } from "./llm.ts";
-import type { Mood } from "./persona.ts";
+import { CLAUDE_PROVIDER, Llm, PROVIDER } from "./llm.ts";
+import type { Mood, Persona } from "./persona.ts";
 import { type Step, toSteps } from "./timeline.ts";
 import { internTools, OPENUI_DIR } from "./tools.ts";
 
@@ -85,6 +86,9 @@ const FIRECRAWL_SKILLS = (() => {
 const SKILLS_DIR = "/home/sprite/.sprite-shared/skills";
 /** Opens agent-browser (left running for the intern) and starts and stops Playwright's Chromium. No single quotes. */
 const WARM_BROWSERS = `agent-browser open about:blank; cd /home/sprite && node -e "require(\\"playwright\\").chromium.launch().then((b) => b.close())"`;
+
+/** How long a shutdown waits for running tool calls; fly.toml's kill_timeout (300 s) leaves room to close after. */
+const DRAIN_MS = 240_000;
 
 const isSpriteLimit = (e: unknown) => /limited to \d+ sprites|sprite limit/i.test(String(e));
 
@@ -163,6 +167,18 @@ const SpriteDoc = defineDoc<{ name: string | null }>({
 	checkpointWhen: () => true,
 });
 
+/** The senior engineer an intern called in, kept with the intern's conversation so a restart doesn't replace them. */
+export type OnCall = { readonly persona: Persona; readonly conversationId: number; readonly big: boolean };
+const EngineerDoc = defineDoc<{ engineer: OnCall | null }>({
+	kind: "intern.engineer",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({ engineer: null }),
+	checkpointWhen: () => true,
+});
+
 /**
  * The office: Pi Durable on the front desk, with each intern's tools running in that intern's own Sprite. Conversations,
  * model calls and every credential stay here; a Sprite only ever sees commands and files.
@@ -209,6 +225,9 @@ export class Office extends Context.Service<
 		url(sprite: string): Effect.Effect<string | undefined>;
 		/** Whether the intern is still waiting on a GitHub subscription, which keeps their shift clock from ending. */
 		listening(conversationId: number): Effect.Effect<boolean>;
+		/** The senior engineer an intern's conversation called in, if any. */
+		engineer(conversationId: number): Effect.Effect<OnCall | undefined>;
+		setEngineer(conversationId: number, engineer: OnCall): Effect.Effect<void, OfficeError>;
 		/** Stops every GitHub subscription the intern started. */
 		stopWatches(conversationId: number): Effect.Effect<void>;
 		/** Lets go of the Sprite's connection so it can sleep. Its files stay until the desk goes to someone else. */
@@ -263,6 +282,12 @@ export class Office extends Context.Service<
 					tools: internTools({ desks, watches, stopWatches, stepsOf }),
 				}),
 			);
+			// A senior engineer's calls pass the drain: an intern's ask_senior_engineer that is running waits on them.
+			const drain = makeDrain(
+				async (id) =>
+					(await (await harness.conversation(id, context))?.agent(context))?.model?.provider === CLAUDE_PROVIDER,
+			);
+			registry.install(drain.extension);
 			const openui = openuiFiles();
 			if (!openui["server.mjs"]) yield* Effect.logWarning("sprite/openui isn't built; desks get no dashboard kit");
 
@@ -285,6 +310,18 @@ export class Office extends Context.Service<
 				(h) => Effect.promise(() => h.close(context)),
 			);
 			harness.resume();
+			// Runs before the Harness closes: a deploy lets running tool calls finish instead of cutting them off.
+			yield* Effect.addFinalizer(() =>
+				Effect.gen(function* () {
+					const running = drain.running();
+					if (running > 0) yield* Effect.logInfo(`draining: waiting for ${running} running tool call(s)`);
+					const started = Date.now();
+					const left = yield* Effect.promise(() => drain.drain(DRAIN_MS));
+					yield* Effect.logInfo(
+						`drained in ${((Date.now() - started) / 1000).toFixed(1)}s${left ? `; cutting off ${left} still running` : ""}`,
+					);
+				}),
+			);
 
 			const op = <A>(name: string, f: () => Promise<A>) =>
 				Effect.tryPromise({
@@ -534,6 +571,21 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) {
 					Effect.tryPromise(() => client.getSprite(name)).pipe(
 						Effect.map((info) => info.url),
 						Effect.orElseSucceed(() => undefined),
+					),
+				engineer: (conversationId) =>
+					op("engineer", () => harness.snapshot(EngineerDoc, conversationId as ConversationId, context)).pipe(
+						Effect.map((doc) => doc?.engineer ?? undefined),
+						Effect.orElseSucceed(() => undefined),
+					),
+				setEngineer: (conversationId, engineer) =>
+					conversation(conversationId).pipe(
+						Effect.flatMap((c) =>
+							op("setEngineer", () =>
+								c.commit(async (tx) => {
+									(await tx.doc(EngineerDoc, c.id)).engineer = engineer;
+								}, context),
+							),
+						),
 					),
 				listening: (conversationId) =>
 					Effect.sync(() => [...(watches.get(conversationId) ?? [])].some((sub) => sub.running())),

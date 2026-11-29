@@ -26,7 +26,7 @@ import { makeOnboarding } from "./onboarding.ts";
 import { badge, type Mood } from "./persona.ts";
 import { planBlocks, watchLink } from "./progress.ts";
 import { makeQuickReply } from "./quick-reply.ts";
-import { onShiftClock, SHIFT } from "./shift-clock.ts";
+import { onShiftClock, SHIFT, SHIFT_MS } from "./shift-clock.ts";
 import { type MessageEvent, Slack } from "./slack.ts";
 import { type BoardView, isTeammate, makeTeams } from "./team.ts";
 import { makeWaitlist } from "./waitlist.ts";
@@ -144,7 +144,14 @@ export class Hr extends Context.Service<
 			/** One stint: run the task, then fire. Without `input`, rejoins a stint a front-desk restart interrupted. */
 			const shift = Effect.fn("Hr.shift")(function* (intern: Intern, input: string | undefined) {
 				const p = personaOf(intern);
-				const start = Date.now();
+				// A rejoin after a restart keeps the clock of the run it rejoins: that run started at its input, not now.
+				const runInput = /What HR understood the task to be|You've been rehired|You're still here/;
+				const start =
+					(input === undefined
+						? (yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []))).findLast(
+								(s) => s.kind === "input" && runInput.test(s.text),
+							)?.at
+						: undefined) ?? Date.now();
 				stints.set(intern.number, start);
 				const handedIn = yield* Ref.make<HandIn | undefined>(undefined);
 				// The intern's thinking steps, as one plan block in the thread that follows along while they work.
@@ -336,6 +343,8 @@ export class Hr extends Context.Service<
 					).pipe(
 						(work) =>
 							onShiftClock(work, office.listening(intern.conversationId).pipe(Effect.orElseSucceed(() => false)), {
+								// What is left of this run's clock, with a minute's grace for a run a restart rejoins late in it.
+								shiftMs: Math.max(60_000, SHIFT_MS - (Date.now() - (stints.get(intern.number) ?? start))),
 								waiting: Effect.logInfo(`${badge(p)} is listening for a GitHub event; the shift clock waits`),
 							}),
 						Effect.catchTag("OfficeError", (e) =>
@@ -354,7 +363,7 @@ export class Hr extends Context.Service<
 				let resultPosted = false;
 				let outcome: RunOutcome;
 				while (true) {
-					const runStart = Date.now();
+					const runStart = next === undefined ? start : Date.now();
 					outcome = yield* run(next);
 					yield* Fiber.interrupt(live);
 					// A hand-in made before a restart reached a desk that no longer exists; read it back from the transcript.
