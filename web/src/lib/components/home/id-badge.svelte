@@ -211,7 +211,8 @@ const bars = $derived(
 	}
 	.stamp {
 		position: absolute;
-		inset: 14.6em 0 auto;
+		/* Below the school line, which takes up to two lines; the stamp may run over the barcode. */
+		inset: 15.9em 0 auto;
 		display: flex;
 		justify-content: center;
 		transform: rotate(-13deg);
