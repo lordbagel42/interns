@@ -13,7 +13,8 @@ export const Intern = Schema.Struct({
 	school: Schema.String,
 	sprite: Schema.String,
 	conversationId: Schema.Int,
-	status: Schema.Literals(["working", "fired"]),
+	/** Retired interns lost their Sprite to make room; their memory and Wall entry stay. */
+	status: Schema.Literals(["working", "fired", "retired"]),
 	channel: Schema.String,
 	threadTs: Schema.String,
 	requester: Schema.String,
@@ -50,6 +51,8 @@ export class Interns extends Context.Service<
 		byThread(channel: string, threadTs: string): Effect.Effect<Option.Option<Intern>>;
 		byName(name: string): Effect.Effect<ReadonlyArray<Intern>>;
 		readonly working: Effect.Effect<ReadonlyArray<Intern>>;
+		/** The intern fired longest ago who still has a Sprite: the first to go when a desk is needed. */
+		readonly oldestFired: Effect.Effect<Option.Option<Intern>>;
 		readonly all: Effect.Effect<ReadonlyArray<Intern>>;
 		update(number: number, patch: Partial<Intern>): Effect.Effect<void>;
 		/** Marks an event ID as seen; false if it was already. Slack retries deliveries. */
@@ -81,6 +84,7 @@ export class Interns extends Context.Service<
 					),
 				byName: (name) => rows(sql`SELECT * FROM interns WHERE lower(name) = lower(${name}) ORDER BY hiredAt DESC`),
 				working: rows(sql`SELECT * FROM interns WHERE status = 'working'`),
+				oldestFired: one(sql`SELECT * FROM interns WHERE status = 'fired' ORDER BY firedAt ASC LIMIT 1`),
 				all: rows(sql`SELECT * FROM interns ORDER BY hiredAt DESC`),
 				update: (number, patch) =>
 					sql`UPDATE interns SET ${sql.update(patch)} WHERE number = ${number}`.pipe(Effect.asVoid, Effect.orDie),

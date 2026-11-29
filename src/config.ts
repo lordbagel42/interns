@@ -37,7 +37,8 @@ export const AppConfigLive = Layer.effect(
 			llmBase: yield* Config.String("LLM_BASE").pipe(Config.withDefault("https://api.fireworks.ai/inference/v1")),
 			llmKey: yield* Config.Redacted("NEXUS_API_KEY"),
 			llmModel: yield* Config.String("LLM_MODEL").pipe(Config.withDefault("auto")),
-			maxInterns: yield* Config.Int("MAX_INTERNS").pipe(Config.withDefault(8)),
+			// Matches the Sprites Free plan's 3 Sprites, so working interns alone never fill every desk.
+			maxInterns: yield* Config.Int("MAX_INTERNS").pipe(Config.withDefault(3)),
 			internNumberOffset: yield* Config.Int("INTERN_NUMBER_OFFSET").pipe(Config.withDefault(4816)),
 		};
 	}),

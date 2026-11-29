@@ -26,6 +26,13 @@ export class OfficeError extends Schema.TaggedError<OfficeError>()("OfficeError"
 	message: Schema.String,
 }) {}
 
+/** Fly would not create a Sprite: the plan's Sprite limit is reached. */
+export class NoDesk extends Schema.TaggedError<NoDesk>()("NoDesk", {
+	message: Schema.String,
+}) {}
+
+const isSpriteLimit = (e: unknown) => /limited to \d+ sprites|sprite limit/i.test(String(e));
+
 export type HandIn = {
 	readonly result: string;
 	readonly mood: Mood;
@@ -68,7 +75,11 @@ export class Office extends Context.Service<
 	Office,
 	{
 		/** Creates the intern's Sprite and its conversation. Returns the conversation ID. */
-		hire(sprite: string, instructions: string): Effect.Effect<number, OfficeError>;
+		hire(sprite: string, instructions: string): Effect.Effect<number, OfficeError | NoDesk>;
+		/** Gives a retired intern a fresh Sprite under its old name. Its conversation, and so its memory, is untouched. */
+		reopen(sprite: string): Effect.Effect<void, OfficeError | NoDesk>;
+		/** Deletes a fired intern's Sprite for good, freeing a desk. */
+		retire(sprite: string): Effect.Effect<void, OfficeError>;
 		/** Runs one task to the end. `desk` receives the intern's status lines and hand-in. */
 		work(conversationId: number, input: string, desk: Desk): Effect.Effect<RunOutcome, OfficeError>;
 		/** Adds a message to a running task; false when the intern is idle. */
@@ -194,25 +205,45 @@ export class Office extends Context.Service<
 					return c;
 				});
 
+			const createSprite = (name: string) =>
+				Effect.tryPromise({
+					try: () => client.createSprite(name),
+					catch: (e) =>
+						isSpriteLimit(e)
+							? new NoDesk({ message: String(e) })
+							: new OfficeError({ op: "createSprite", message: String(e) }),
+				});
+
 			return Office.of({
 				hire: (sprite, instructions) =>
-					op("hire", async () => {
-						await client.createSprite(sprite);
-						const c = await harness.createConversation(
-							{
-								ownership: { kind: "ownerless" },
-								agent: {
-									model: { provider: PROVIDER, modelId: llm.modelId },
-									instructions,
-									maxTurns: 40,
-								},
-								init: async (tx, id) => {
-									(await tx.doc(SpriteDoc, id)).name = sprite;
-								},
-							},
-							context,
-						);
-						return c.id as number;
+					createSprite(sprite).pipe(
+						Effect.andThen(
+							op("hire", async () => {
+								const c = await harness.createConversation(
+									{
+										ownership: { kind: "ownerless" },
+										agent: {
+											model: { provider: PROVIDER, modelId: llm.modelId },
+											instructions,
+											maxTurns: 40,
+										},
+										init: async (tx, id) => {
+											(await tx.doc(SpriteDoc, id)).name = sprite;
+										},
+									},
+									context,
+								);
+								return c.id as number;
+							}),
+						),
+					),
+				reopen: (sprite) => Effect.asVoid(createSprite(sprite)),
+				retire: (name) =>
+					op("retire", async () => {
+						sprites.release(name);
+						await client.deleteSprite(name).catch((e) => {
+							if (!/not.?found|404/i.test(String(e))) throw e;
+						});
 					}),
 				work: (conversationId, input, desk) =>
 					Effect.gen(function* () {

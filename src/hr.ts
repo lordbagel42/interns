@@ -2,7 +2,7 @@ import { Cause, Context, Effect, Layer, Option, Ref, Schema, Semaphore } from "e
 import { AppConfig } from "./config.ts";
 import { type Intern, Interns, personaOf } from "./db.ts";
 import { Llm } from "./llm.ts";
-import { type HandIn, Office, type RunOutcome } from "./office.ts";
+import { type HandIn, type NoDesk, Office, type OfficeError, type RunOutcome } from "./office.ts";
 import {
 	badge,
 	firing,
@@ -85,6 +85,42 @@ export class Hr extends Context.Service<
 					),
 				);
 
+			/**
+			 * Runs `open` (anything that creates a Sprite). When the plan's Sprite limit is reached, retires the intern fired
+			 * longest ago to free a desk and tries again, until it works or only working interns are left.
+			 */
+			const makeRoom = <A>(open: Effect.Effect<A, OfficeError | NoDesk>): Effect.Effect<A, OfficeError | NoDesk> =>
+				open.pipe(
+					Effect.catchTag("NoDesk", (full) =>
+						Effect.gen(function* () {
+							const oldest = yield* interns.oldestFired;
+							if (Option.isNone(oldest)) return yield* Effect.fail(full);
+							yield* office.retire(oldest.value.sprite);
+							yield* interns.update(oldest.value.number, { status: "retired" });
+							yield* Effect.logInfo(`retired ${badge(personaOf(oldest.value))} to free a desk`);
+							return yield* makeRoom(open);
+						}),
+					),
+				);
+
+			/** Tells the thread a hire or rehire fell through, without Fly's or anyone's raw error text. */
+			const onboardingFailed = (channel: string, threadTs: string) =>
+				Effect.tapCause((cause: Cause.Cause<unknown>) =>
+					Effect.gen(function* () {
+						yield* Effect.logError("onboarding failed", cause);
+						const full = (Cause.squash(cause) as { _tag?: string })._tag === "NoDesk";
+						yield* slack
+							.post(
+								channel,
+								threadTs,
+								full
+									? "Every desk is taken by an intern who's still on the clock. Try again once one of them gets fired."
+									: "HR lost the paperwork and couldn't onboard an intern. Try again in a minute.",
+							)
+							.pipe(Effect.ignore);
+					}),
+				);
+
 			/** Posts the result, the firing, the last words, and freezes the Sprite. */
 			const fire = Effect.fn("Hr.fire")(function* (
 				intern: Intern,
@@ -159,7 +195,7 @@ export class Hr extends Context.Service<
 				const lines = yield* slack.context(event.channel, event.thread_ts);
 				const persona = newPersona(yield* Ref.updateAndGet(lastNumber, (n) => n + 1));
 				const sprite = spriteName(persona);
-				const conversationId = yield* office.hire(sprite, instructions(persona));
+				const conversationId = yield* makeRoom(office.hire(sprite, instructions(persona)));
 				const intern: Intern = {
 					...persona,
 					sprite,
@@ -192,6 +228,10 @@ export class Hr extends Context.Service<
 			) {
 				const p = personaOf(former);
 				yield* slack.post(event.channel, threadTs, `Re-onboarding ${badge(p)}. Please hold.`).pipe(Effect.ignore);
+				// Claim them first, so nobody retires them while their desk is being set up.
+				yield* interns.update(former.number, { status: "working" });
+				const retired = former.status === "retired";
+				if (retired) yield* makeRoom(office.reopen(former.sprite));
 				yield* office.rehire(former.sprite, former.networkPolicy);
 				const intern: Intern = {
 					...former,
@@ -209,7 +249,7 @@ export class Hr extends Context.Service<
 				});
 				yield* slack.post(event.channel, threadTs, welcomeBack(p), p).pipe(Effect.ignore);
 				const lines = yield* slack.context(event.channel, event.thread_ts);
-				const input = `You've been rehired! Your files from last time are still on your computer.\n\n${assignment(requester, request, request || "Whatever they ask in the conversation below.", lines)}`;
+				const input = `You've been rehired! ${retired ? "Your old computer was wiped while you were gone, so this one is fresh; you still remember last time." : "Your files from last time are still on your computer."}\n\n${assignment(requester, request, request || "Whatever they ask in the conversation below.", lines)}`;
 				yield* shift({ ...intern, rehires: former.rehires + 1 }, input);
 			});
 
@@ -253,7 +293,13 @@ export class Hr extends Context.Service<
 						yield* slack.post(event.channel, threadTs, `${badge(personaOf(former))} is already on the clock.`);
 						return;
 					}
-					yield* withSeat(rehire(former, event, threadTs, yield* slack.userName(user), (rehireMatch[2] ?? "").trim()));
+					yield* withSeat(
+						rehire(former, event, threadTs, yield* slack.userName(user), (rehireMatch[2] ?? "").trim()),
+					).pipe(
+						onboardingFailed(event.channel, threadTs),
+						// A rehire that never started leaves them as they were.
+						Effect.tapCause(() => interns.update(former.number, { status: former.status })),
+					);
 					return;
 				}
 
@@ -283,17 +329,7 @@ export class Hr extends Context.Service<
 					yield* slack
 						.post(event.channel, threadTs, "All interns are busy. You're on the waitlist.")
 						.pipe(Effect.ignore);
-				yield* withSeat(hire(event, threadTs, requester, task)).pipe(
-					Effect.tapCause((cause) =>
-						slack
-							.post(
-								event.channel,
-								threadTs,
-								`HR couldn't onboard an intern: ${String(Cause.squash(cause)).slice(0, 300)}`,
-							)
-							.pipe(Effect.ignore),
-					),
-				);
+				yield* withSeat(hire(event, threadTs, requester, task)).pipe(onboardingFailed(event.channel, threadTs));
 			});
 
 			return Hr.of({
