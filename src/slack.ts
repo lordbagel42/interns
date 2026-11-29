@@ -13,12 +13,34 @@ export class SlackError extends Schema.TaggedError<SlackError>()("SlackError", {
 }) {}
 
 /** A Slack message event, as much of it as the front desk uses. */
+const SlackFile = Schema.Struct({
+	name: Schema.optional(Schema.String),
+	mimetype: Schema.optional(Schema.String),
+	url_private: Schema.optional(Schema.String),
+});
+
+/**
+ * A message's text with a line for each file posted with it (screenshots, PDFs), so whoever reads the text knows the
+ * files are there and how to get them. Everything that reads a message as text goes through this.
+ */
+export const withFiles = (text: string | undefined, files: ReadonlyArray<typeof SlackFile.Type> | undefined) =>
+	[
+		text ?? "",
+		...(files ?? []).map(
+			(f) =>
+				`[Attached ${f.mimetype?.startsWith("image/") ? "image" : "file"}: ${f.name ?? "file"} (${f.mimetype ?? "unknown type"}). Download it with slack_file: ${f.url_private ?? "(no URL)"}${f.mimetype?.startsWith("image/") ? ", then read the file to look at it" : ""}.]`,
+		),
+	]
+		.join("\n")
+		.trim();
+
 export const MessageEvent = Schema.Struct({
 	type: Schema.Literals(["message", "app_mention"]),
 	subtype: Schema.optional(Schema.String),
 	user: Schema.optional(Schema.String),
 	bot_id: Schema.optional(Schema.String),
 	text: Schema.optional(Schema.String),
+	files: Schema.optional(Schema.Array(SlackFile)),
 	ts: Schema.String,
 	thread_ts: Schema.optional(Schema.String),
 	channel: Schema.String,
@@ -28,7 +50,11 @@ export const MessageEvent = Schema.Struct({
 	/** Where some Slack docs put the same token instead. */
 	assistant_thread: Schema.optional(Schema.Struct({ action_token: Schema.optional(Schema.String) })),
 });
-export type MessageEvent = typeof MessageEvent.Type;
+/**
+ * `slackText` is the text as Slack sent it, kept when HR adds the files and what the images show to `text`. Slack's
+ * events never carry it (decoding drops unknown keys), so it always comes from HR.
+ */
+export type MessageEvent = typeof MessageEvent.Type & { readonly slackText?: string };
 
 /** What a Slack method name looks like; anything else (a URL, a path) never reaches the client. */
 const METHOD = /^[a-z]+(\.[a-zA-Z]+)+$/;
@@ -236,6 +262,7 @@ export class Slack extends Context.Service<
 				bot_id?: string;
 				username?: string;
 				text?: string;
+				files?: ReadonlyArray<typeof SlackFile.Type>;
 				ts?: string;
 			};
 			const toLines = (messages: ReadonlyArray<RawMessage>) =>
@@ -244,7 +271,7 @@ export class Slack extends Context.Service<
 						const author = m.user ? yield* userName(m.user) : (m.username ?? "bot");
 						return {
 							author,
-							text: yield* humanize(m.text ?? ""),
+							text: yield* humanize(withFiles(m.text, m.files)),
 							ts: m.ts ?? "",
 						};
 					}),
@@ -402,7 +429,10 @@ export class Slack extends Context.Service<
 					).pipe(
 						Effect.map((r) =>
 							(r.messages ?? []).some(
-								(m) => m.ts === event.ts && m.user === event.user && (m.text ?? "") === (event.text ?? ""),
+								(m) =>
+									m.ts === event.ts &&
+									m.user === event.user &&
+									(m.text ?? "") === (event.slackText ?? event.text ?? ""),
 							),
 						),
 						Effect.tapError((e) => Effect.logWarning(`could not confirm event: ${e.message}`)),

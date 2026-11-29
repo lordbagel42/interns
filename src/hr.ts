@@ -15,6 +15,7 @@ import { type Intern, Interns, personaOf } from "./db.ts";
 import { makeDesks } from "./desks.ts";
 import { makeElsewhere } from "./elsewhere.ts";
 import { makeEngineers } from "./engineers.ts";
+import { makeEyes } from "./eyes.ts";
 import { makeFiring } from "./firing.ts";
 import { Github } from "./github.ts";
 import { makeHiring } from "./hiring.ts";
@@ -119,6 +120,7 @@ export class Hr extends Context.Service<
 			const { waitlist, letGo } = yield* makeWaitlist({ onShift, lingering, stints, dismiss });
 			const quickReply = yield* makeQuickReply;
 			const { consult } = yield* makeEngineers(watchUrl);
+			const eyes = yield* makeEyes;
 
 			const fire = yield* makeFiring({ laidOff, roster });
 			// Hiring starts shifts and shifts hire teammates, so hiring reaches shift (defined below) at call time.
@@ -682,11 +684,20 @@ export class Hr extends Context.Service<
 			return Hr.of({
 				handle: (event) => {
 					// Only real people's plain messages; Slack sends the same mention as both message and app_mention.
-					if (!event.user || event.bot_id || (event.subtype && event.subtype !== "thread_broadcast"))
+					// A message with a file or screenshot comes as a file_share; its files join its text, so HR and interns see them.
+					if (
+						!event.user ||
+						event.bot_id ||
+						(event.subtype && !["thread_broadcast", "file_share"].includes(event.subtype))
+					)
 						return Effect.void;
 					if (event.user === slack.botUserId) return Effect.void;
 					return interns.claimEvent(`${event.channel}:${event.ts}`).pipe(
-						Effect.flatMap((fresh) => (fresh ? route(event) : Effect.void)),
+						Effect.flatMap((fresh) =>
+							fresh
+								? Effect.flatMap(eyes.read(event), (text) => route({ ...event, text, slackText: event.text ?? "" }))
+								: Effect.void,
+						),
 						Effect.catchCause((cause) => Effect.logError("handling a Slack message failed", cause)),
 						Effect.forkDetach(),
 						Effect.asVoid,
