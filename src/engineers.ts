@@ -1,4 +1,5 @@
 import { Effect, Option, Redacted } from "effect";
+import { askClaude } from "./claude.ts";
 import { AppConfig } from "./config.ts";
 import type { Intern } from "./db.ts";
 import { CLAUDE_PROVIDER } from "./llm.ts";
@@ -85,12 +86,6 @@ const arrives = (e: Persona, intern: string) =>
 		`Who paged me? Ah. An intern. Of course. :${e.emoji}:`,
 		`I'll take it from here, ${intern}. Try to watch and learn. :${e.emoji}:`,
 	]);
-const returns = (e: Persona, intern: string) =>
-	pick([
-		`Again, ${intern}? Fine. :${e.emoji}:`,
-		`Back so soon. I'd say I'm surprised. :${e.emoji}:`,
-		`${e.name} returns. Write this one down, ${intern}. :${e.emoji}:`,
-	]);
 const leaves = (e: Persona, intern: string) =>
 	pick([
 		`Answer's with ${intern}. Next time, try reading the error message. :${e.emoji}:`,
@@ -105,7 +100,8 @@ const engineerBrief = (e: Persona, intern: string) =>
 - Personality: a superiority complex. The problem is beneath you and you are a little condescending to the intern. Your quirk, as HR puts it: ${e.quirk}. Keep the attitude light and short; the technical content must be correct and direct.
 - Talk in the Slack thread with say, as yourself. Answer people who reply to you there. Text you write outside say does not reach Slack.
 - Post your review or answer in the thread with say: what is wrong, what you changed or what must change, and how you checked it. Be specific (files, commands, results).
-- When you are done, call hand_in. Its result goes straight to ${intern}: what you found, what you changed and what they must do next. Then you leave until they call you again.
+- When you need something only ${intern} knows (what a command printed for them, a decision, which file they mean), ask them in the thread with say, then call hand_in with the question as result. ${intern} answers in the thread and calls you back; you remember everything.
+- When you are done, call hand_in. Its result goes to ${intern} and into the thread: what you found, what you changed and what they must do next.
 - Do not hire teammates or call other engineers. Write the technical parts in ASD-STE100 Simplified Technical English.`;
 
 export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
@@ -117,44 +113,22 @@ export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
 		 * The engineer already called into each thread, so they come back (with their memory) instead of a new one, and
 		 * their agent conversation, once they have one. `working` while they are on a job. Lost on restart.
 		 */
-		const onCall = new Map<string, { persona: Persona; conversationId?: number; big: boolean; working: boolean }>();
+		const onCall = new Map<
+			string,
+			{ persona: Persona; conversationId?: number; sprite?: string; big: boolean; working: boolean }
+		>();
 
-		/** Claude, in character. It reads only what the intern sends it. */
+		/** Claude, in character, in one shot: the fallback when the engineer agent cannot run. */
 		const answer = (token: Redacted.Redacted, e: Persona, question: string, context: string, big: boolean) =>
-			Effect.tryPromise({
-				try: async () => {
-					const res = await fetch("https://api.anthropic.com/v1/messages", {
-						method: "POST",
-						headers: {
-							authorization: `Bearer ${Redacted.value(token)}`,
-							"anthropic-version": "2023-06-01",
-							"anthropic-beta": "oauth-2025-04-20",
-							"content-type": "application/json",
-						},
-						body: JSON.stringify({
-							model: big ? "claude-opus-5-5" : "claude-sonnet-5-5",
-							max_tokens: 4000,
-							// Claude Code tokens only work for requests that identify as Claude Code.
-							system: [
-								{ type: "text", text: "You are Claude Code, Anthropic's official CLI for Claude." },
-								{
-									type: "text",
-									text: `Here you play ${e.name}, ${e.title} at Hack Club's Intern HR (${e.school}). HR called you in because an AI intern who works on a Linux computer is stuck. You cannot run commands or see their files: you see only what they send. You have a superiority complex: the problem is beneath you, you are a little condescending, and you call them "the intern". Your quirk, as HR puts it: ${e.quirk}. Keep the attitude to one opening line and one closing line. Between them, give a direct, correct answer: the cause, the fix, and the exact commands or code. If you need more information, say exactly what to check. Write the technical part in ASD-STE100 Simplified Technical English.`,
-								},
-							],
-							messages: [{ role: "user", content: `${question}\n\n${context}`.trim() }],
-						}),
-						signal: AbortSignal.timeout(180_000),
-					});
-					const body = (await res.json().catch(() => ({}))) as {
-						content?: Array<{ type: string; text?: string }>;
-						error?: { message?: string };
-					};
-					if (!res.ok) throw new Error(`${res.status}: ${body.error?.message ?? "no reason"}`);
-					return body.content?.flatMap((c) => (c.type === "text" && c.text ? [c.text] : [])).join("\n") ?? "";
-				},
-				catch: (e) => (e instanceof Error ? e : new Error(String(e))),
-			});
+			Effect.tryPromise(() =>
+				askClaude(Redacted.value(token), {
+					model: big ? "claude-opus-5-5" : "claude-sonnet-5-5",
+					system: `Here you play ${e.name}, ${e.title} at Hack Club's Intern HR (${e.school}). An AI intern is stuck; you see only what they send. You are a little condescending (quirk: ${e.quirk}), but give a direct, correct answer: the cause, the fix and the exact commands or code. Write the technical part in ASD-STE100 Simplified Technical English.`,
+					content: `${question}\n\n${context}`.trim(),
+					maxTokens: 4000,
+					timeoutMs: 180_000,
+				}),
+			).pipe(Effect.flatMap((r) => (r.ok ? Effect.succeed(r.text) : Effect.fail(new Error(r.error)))));
 
 		/**
 		 * The intern's ask_senior_engineer: calls an engineer into their thread (a badge the first time, a sigh after), who
@@ -169,7 +143,9 @@ export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
 				const call = known ?? { persona: newEngineer(big), big, working: false };
 				onCall.set(key, call);
 				const e = call.persona;
-				if (known) yield* slack.post(channel, threadTs, returns(e, intern.name), e).pipe(Effect.ignore);
+				// The intern's side of the conversation goes in the thread too, as them.
+				const asked = `${e.name}: ${question}`;
+				if (known) yield* Effect.promise(() => desk.say(asked));
 				else {
 					const paging = yield* slack
 						.post(channel, threadTs, `:rotating_light: ${intern.name} paged a senior engineer. Clear the hallway.`)
@@ -188,17 +164,26 @@ export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
 								Effect.tapError((err) => Effect.logWarning(`could not print an engineer's badge: ${err.message}`)),
 								Effect.ignore,
 							);
+					yield* Effect.promise(() => desk.say(asked));
 					yield* slack.post(channel, threadTs, arrives(e, intern.name), e).pipe(Effect.ignore);
 				}
 				yield* Effect.logInfo(`${badge(e)} called in for ${intern.name} (Intern #${intern.number})`);
 				const model = { provider: CLAUDE_PROVIDER, modelId: big || call.big ? "claude-opus-5-5" : "claude-sonnet-5-5" };
 				const conversationId =
 					call.conversationId ?? (yield* office.hire(intern.sprite, engineerBrief(e, intern.name), model));
+				// A rehired intern may be at another desk now; the engineer follows them there.
+				if (call.sprite !== undefined && call.sprite !== intern.sprite)
+					yield* office.move(conversationId, intern.sprite);
 				call.conversationId = conversationId;
+				call.sprite = intern.sprite;
+				const said = new Set<string>();
 				let handed: HandIn | undefined;
 				const engineerDesk: Desk = {
 					...desk,
-					say: (text) => Effect.runPromise(slack.post(channel, threadTs, text, e).pipe(Effect.ignore)),
+					say: (text) => {
+						said.add(text.trim());
+						return Effect.runPromise(slack.post(channel, threadTs, text, e).pipe(Effect.ignore));
+					},
 					handIn: (work) => {
 						handed = work;
 					},
@@ -214,9 +199,11 @@ export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
 						Effect.tapError(() => office.abort(conversationId).pipe(Effect.ignore)),
 						Effect.ensuring(Effect.sync(() => (call.working = false))),
 					);
-				const answer = handed?.result.trim() || outcome.lastAnswer;
-				if (handed?.lastWords) yield* slack.post(channel, threadTs, `_${handed.lastWords}_`, e).pipe(Effect.ignore);
-				else yield* slack.post(channel, threadTs, leaves(e, intern.name), e).pipe(Effect.ignore);
+				const answer = (handed?.result.trim() || outcome.lastAnswer?.trim()) ?? "";
+				// Their real answer goes in the thread, unless they already said it there; a canned exit only when they said nothing.
+				if (answer && !said.has(answer))
+					yield* slack.post(channel, threadTs, answer.slice(0, 3500), e).pipe(Effect.ignore);
+				else if (said.size === 0) yield* slack.post(channel, threadTs, leaves(e, intern.name), e).pipe(Effect.ignore);
 				return `${badge(e)} says:\n${answer || "Nothing. They left."}`;
 			}).pipe(
 				// The agent could not run (Claude down, or a timeout): fall back to one answer, as before.

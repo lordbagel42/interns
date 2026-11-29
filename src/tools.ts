@@ -421,7 +421,7 @@ export const internTools = (office: {
 	const seniorEngineer = defineTool({
 		name: "ask_senior_engineer",
 		description:
-			"Call a senior engineer (Claude) into your thread for help when you are stuck: a bug you cannot find, an error you do not understand, a design you are not sure about. They cannot see your computer, so include the code, the exact errors and what you tried. Ask after you try it yourself, not first. Set big to true only for a big, hard problem (a deep bug across many files, an architecture decision); it costs much more.",
+			"Call a senior engineer (Claude) into your thread for help when you are stuck: a bug you cannot find, an error you do not understand, a design you are not sure about. They cannot see your computer, so include the code, the exact errors and what you tried. Ask after you try it yourself, not first. They work on your computer and talk with you in the thread. To answer a question they ask you, or to follow up, call this again with your reply as question: the same engineer comes back and remembers. Set big to true only for a big, hard problem (a deep bug across many files, an architecture decision); it costs much more.",
 		parameters: obj({
 			question: str({ description: "What you need to know, in one or two sentences." }),
 			context: str({ description: "The relevant code, commands, exact error output and what you tried." }),
