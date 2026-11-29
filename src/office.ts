@@ -54,8 +54,6 @@ export type RunOutcome = {
 	readonly reason: string | undefined;
 };
 
-const MAX_STATUS = 8;
-
 /** Which Sprite a conversation's tools run in. */
 const SpriteDoc = defineDoc<{ name: string | null }>({
 	kind: "intern.sprite",
@@ -111,11 +109,11 @@ export class Office extends Context.Service<
 				Effect.sync(() => new SpritesEnvPool({ client })),
 				(pool) => Effect.sync(() => pool.close()),
 			);
-			const desks = new Map<number, Desk & { statuses: number }>();
+			const desks = new Map<number, Desk>();
 
 			const say = defineTool({
 				name: "say",
-				description: `Post one short message in the Slack thread, in your own voice: a status line when you start something slow or hit a snag, or an answer to someone who replied in the thread. At most ${MAX_STATUS} per task.`,
+				description: `Post one short message in the Slack thread, in your own voice: a status line when you start something slow or hit a snag, or an answer to someone who replied in the thread.`,
 				parameters: obj({ text: str() }),
 				execute: async (args, api) => {
 					const desk = desks.get(api.conversationId);
@@ -128,16 +126,6 @@ export class Office extends Context.Service<
 								},
 							],
 						};
-					if (desk.statuses >= MAX_STATUS)
-						return {
-							output: [
-								{
-									type: "text",
-									text: "Status limit reached; keep working quietly.",
-								},
-							],
-						};
-					desk.statuses++;
 					await desk.say(args.text);
 					return { output: [{ type: "text", text: "Posted." }] };
 				},
@@ -257,7 +245,7 @@ export class Office extends Context.Service<
 				work: (conversationId, input, desk) =>
 					Effect.gen(function* () {
 						const c = yield* conversation(conversationId);
-						desks.set(conversationId, { ...desk, statuses: 0 });
+						desks.set(conversationId, desk);
 						const settled = yield* op("work", async () => {
 							if (input !== undefined)
 								return (await c.submit({ type: "input", content: input }, context)).wait(context);
