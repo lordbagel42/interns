@@ -614,13 +614,13 @@ export class Hr extends Context.Service<
 						}
 						const lines = yield* slack.context(event.channel, event.thread_ts, 12);
 						const names = crew.map((i) => i.name).join(", ");
-						const { to } = yield* llm
+						const { to, count } = yield* llm
 							.json(
 								ReplyTriage,
 								REPLY_PROMPT,
 								`The ${crew.length > 1 ? `interns are a team: ${names}` : `intern is ${lead.name}`}, hired by ${lead.requester}.\n\nRecent thread, oldest first:\n${transcript(lines)}\n\nNew message from ${who}:\n${text}`,
 							)
-							.pipe(Effect.orElseSucceed(() => ({ to: "intern" as const })));
+							.pipe(Effect.orElseSucceed(() => ({ to: "intern" as const, count: 1 })));
 						if (to === "nobody") return yield* decide(`reply in ${badge(personaOf(lead))}'s thread, for nobody`);
 						if (to === "hr") {
 							yield* decide(`reply triage: for HR${backOffice.isAdmin(user) ? "" : ", not an admin"}`);
@@ -685,9 +685,9 @@ export class Hr extends Context.Service<
 							return yield* decide(`reply passed to ${targets.map((i) => i.name).join(", ")}`);
 						}
 						// "Another intern for this" joins the lead's team at their desk; a separate hire is the fallback.
-						if (canHire(user, maintainer, hireUsers) && (yield* teammateFor(lead, who, text))) {
+						if (canHire(user, maintainer, hireUsers) && (yield* teammateFor(lead, who, text, count ?? 1))) {
 							yield* slack.react(event.channel, event.ts, "eyes");
-							return yield* decide(`new request: a teammate for ${badge(personaOf(lead))}`);
+							return yield* decide(`new request: ${count ?? 1} teammate(s) for ${badge(personaOf(lead))}`);
 						}
 						newRequest = true;
 					}
