@@ -20,6 +20,7 @@ import {
 } from "./persona.ts";
 import { planBlocks, watchLink } from "./progress.ts";
 import { type ContextLine, type MessageEvent, Slack } from "./slack.ts";
+import { toolTitle } from "./timeline.ts";
 
 /** raygen's Slack user ID: their DEBUGSHARE in an intern's thread files a bug report. */
 const MAINTAINER = "U08R4KDL6UF";
@@ -47,6 +48,14 @@ Invent one intern who fits the conversation's vibe and the task.
 - emoji: exactly one of: ${EMOJI.join(", ")}.
 Reply with JSON only: {"name": string, "emoji": string, "quirk": string, "school": string}.`;
 
+const ReplyTriage = Schema.Struct({ to: Schema.Literals(["intern", "new", "nobody"]) });
+
+const REPLY_PROMPT = `An AI intern is working on a task inside a Slack thread, and someone just posted in that thread. Decide who the message is for:
+- "intern": talking to the intern or about its work: a question ("wendell whats the url"), an instruction, a correction, or information it needs.
+- "new": asking for a different intern to do a separate task ("can i have an intern blow up @sam", "get another intern on this").
+- "nobody": side chatter between people that needs nothing from the intern.
+When unsure between "intern" and "nobody", choose "intern". Reply with JSON only: {"to": "intern" | "new" | "nobody"}.`;
+
 const TRIAGE_PROMPT = `You screen Slack messages for "Intern HR", a bot that hires a throwaway AI intern (with its own Linux computer) to do a task.
 Decide whether the message is asking an intern to do something now. "intern come fix this", "hey intern, summarize this thread", "can an intern check why CI fails" are requests. Talking about interns ("our intern program", "I was an intern at Google", "the intern did great") is not.
 If it is a request, restate the task in one or two plain sentences, resolving words like "this" from the conversation when you can.
@@ -71,6 +80,7 @@ How your shift works:
 - "say" posts a short message in the thread: a status line when it helps (starting something slow, hitting a snag), or an answer to someone's reply. Post only when it helps; keep each one short.
 - "report_issue" sends a bug report to the people who run Intern HR. Use it whenever your own setup gets in the way: a tool missing or failing to install, setup that never finishes, the network, disk or memory, one of your tools misbehaving, confusing messages from HR. Include the exact commands and errors. It doesn't end your shift: work around the problem if you can, and mention it in your hand-in if it blocked you. Bugs in the code you were asked to work on aren't HR's problem; those go in your hand-in.
 - When the task is done, or you are truly stuck, call "hand_in" exactly once. "result" is the deliverable: correct, useful Slack mrkdwn in the conversation's tone, without persona jokes getting in the way. The joke belongs in "last_words".
+- Keep every command short (a minute or two at most). Replies from Slack only reach you between tool calls, so a long sleep, a watch loop, or "keeping something open" in bash makes you deaf to the thread. Run anything long-lived (servers, tunnels, workers) as a service with sprite_service instead, then keep going.
 - After hand_in you are fired. That's how internships work here. Don't take it personally.`;
 
 const transcript = (lines: ReadonlyArray<ContextLine>) =>
@@ -535,6 +545,9 @@ export class Hr extends Context.Service<
 				const user = event.user as string;
 				const threadTs = event.thread_ts ?? event.ts;
 
+				// A reply in a working intern's thread usually goes to that intern; triage skips chatter and spots new requests.
+				let confirmed = false;
+				let newRequest = false;
 				if (event.thread_ts) {
 					const current = yield* interns.byThread(event.channel, event.thread_ts);
 					// raygen's DEBUGSHARE in an intern's thread is a bug report about Intern HR itself, not a message to the intern.
@@ -553,17 +566,42 @@ export class Hr extends Context.Service<
 						yield* slack.react(event.channel, event.ts, id ? "bug" : "x");
 						return;
 					}
-					// A reply in a working intern's thread goes to that intern.
 					if (Option.isSome(current) && current.value.status === "working") {
+						const intern = current.value;
 						if (!(yield* slack.confirm(event))) return;
+						confirmed = true;
 						const who = yield* slack.userName(user);
-						const role = who === current.value.requester ? "the person who hired you" : "someone else in the thread";
-						const steered = yield* office.steer(
-							current.value.conversationId,
-							`[Slack] ${who} (${role}) replied in your thread:\n${text}`,
-						);
-						if (steered) yield* slack.react(event.channel, event.ts, "eyes");
-						return;
+						const lines = yield* slack.context(event.channel, event.thread_ts, 12);
+						const { to } = yield* llm
+							.json(
+								ReplyTriage,
+								REPLY_PROMPT,
+								`The intern is ${intern.name}, hired by ${intern.requester}.\n\nRecent thread, oldest first:\n${transcript(lines)}\n\nNew message from ${who}:\n${text}`,
+							)
+							.pipe(Effect.orElseSucceed(() => ({ to: "intern" as const })));
+						yield* Effect.logInfo(`reply in ${badge(personaOf(intern))}'s thread from ${who}: ${to}`);
+						if (to === "nobody") return;
+						if (to === "intern") {
+							const role = who === intern.requester ? "the person who hired you" : "someone else in the thread";
+							const steered = yield* office.steer(
+								intern.conversationId,
+								`[Slack] ${who} (${role}) replied in your thread:\n${text}`,
+							);
+							if (!steered) return;
+							yield* slack.react(event.channel, event.ts, "eyes");
+							// Replies land between tool calls; say so when one is taking a while.
+							const last = (yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []))).at(-1);
+							if (last?.kind === "tool" && last.status === "running" && Date.now() - last.at > 20_000)
+								yield* slack
+									.post(
+										event.channel,
+										threadTs,
+										`${intern.name} is in the middle of \`${toolTitle(last.name, last.args)}\` (${Math.round((Date.now() - last.at) / 1000)}s so far). They'll see your message when it finishes.`,
+									)
+									.pipe(Effect.ignore);
+							return;
+						}
+						newRequest = true;
 					}
 				}
 
@@ -604,10 +642,13 @@ export class Hr extends Context.Service<
 				}
 
 				const direct =
-					event.channel_type === "im" || event.type === "app_mention" || text.includes(`<@${slack.botUserId}>`);
+					newRequest ||
+					event.channel_type === "im" ||
+					event.type === "app_mention" ||
+					text.includes(`<@${slack.botUserId}>`);
 				if (!direct && !/\binterns?\b/i.test(text)) return;
 				const seen = Date.now();
-				if (!(yield* slack.confirm(event))) {
+				if (!confirmed && !(yield* slack.confirm(event))) {
 					yield* Effect.logWarning(`ignored an event Slack could not confirm (${event.channel} ${event.ts})`);
 					return;
 				}
