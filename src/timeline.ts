@@ -1,4 +1,6 @@
 import type { EntryRecord } from "@earendil-works/pi-durable";
+import type { HandIn } from "./office.ts";
+import type { Mood } from "./persona.ts";
 
 /** What one model turn cost. It rides on the first step that turn produced. */
 export type Turn = {
@@ -205,4 +207,19 @@ export const statsOf = (steps: ReadonlyArray<Step>) => {
 export const steeredSince = (since: number) => (steps: ReadonlyArray<Step>) => {
 	const last = steps.findLastIndex((s) => s.kind === "tool" && s.name === "hand_in");
 	return last >= 0 && steps.slice(last + 1).some((s) => s.kind === "input" && s.at >= since);
+};
+
+/** The last hand_in in `steps`, at or after `since` when given. An empty result is still a hand-in: the intern answered in the thread. */
+export const handInOf = (steps: ReadonlyArray<Step>, since?: number): HandIn | undefined => {
+	const last = steps.findLast(
+		(s) => s.kind === "tool" && s.name === "hand_in" && (since === undefined || s.at >= since),
+	);
+	const args = (last?.kind === "tool" ? last.args : undefined) as Record<string, string> | undefined;
+	if (!args || typeof args.result !== "string") return undefined;
+	return {
+		result: args.result,
+		mood: (["smug", "fine", "panicking", "failed"].includes(args.mood ?? "") ? args.mood : "fine") as Mood,
+		lastWords: args.last_words ?? "",
+		jobTitle: args.job_title ?? "Did something, probably",
+	};
 };

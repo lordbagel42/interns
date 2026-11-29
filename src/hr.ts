@@ -25,13 +25,13 @@ import { Llm } from "./llm.ts";
 import { Memory } from "./memory.ts";
 import { type HandIn, Office, type OfficeError, type RunOutcome, type Desk as Tools } from "./office.ts";
 import { makeOnboarding } from "./onboarding.ts";
-import { badge, type Mood } from "./persona.ts";
+import { badge } from "./persona.ts";
 import { planBlocks, watchLink } from "./progress.ts";
 import { makeQuickReply } from "./quick-reply.ts";
 import { onShiftClock, SHIFT, SHIFT_MS } from "./shift-clock.ts";
 import { ignoredByRfc, isStop, type MessageEvent, Slack } from "./slack.ts";
 import { type BoardView, isTeammate, makeTeams } from "./team.ts";
-import { steeredSince } from "./timeline.ts";
+import { handInOf, steeredSince } from "./timeline.ts";
 import { makeWaitlist } from "./waitlist.ts";
 
 /** HR's answer when someone who is not an HR admin asks HR itself to delete, edit, read or change something. */
@@ -428,18 +428,8 @@ export class Hr extends Context.Service<
 					if (!(yield* Ref.get(handedIn))) {
 						const steps = yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []));
 						// A follow-up only counts a hand-in from this run, not the one before it.
-						const last = steps.findLast(
-							(s) => s.kind === "tool" && s.name === "hand_in" && (next === undefined || s.at >= runStart),
-						);
-						const args = (last?.kind === "tool" ? last.args : undefined) as Record<string, string> | undefined;
-						// An empty result is still a hand-in: the intern answered in the thread.
-						if (args && typeof args.result === "string")
-							yield* Ref.set(handedIn, {
-								result: args.result,
-								mood: (["smug", "fine", "panicking", "failed"].includes(args.mood ?? "") ? args.mood : "fine") as Mood,
-								lastWords: args.last_words ?? "",
-								jobTitle: args.job_title ?? "Did something, probably",
-							});
+						const found = handInOf(steps, next === undefined ? undefined : runStart);
+						if (found) yield* Ref.set(handedIn, found);
 					}
 					const seconds = Math.round((Date.now() - runStart) / 1000);
 					yield* show(
