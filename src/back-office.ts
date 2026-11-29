@@ -14,7 +14,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { WebClient } from "@slack/web-api";
-import { Context, Effect, Layer, Redacted, Semaphore } from "effect";
+import { Context, Effect, Layer, Redacted, Schema, Semaphore } from "effect";
 import { SqlClient } from "effect/sql";
 import { AppConfig, settingsFile } from "./config.ts";
 import { Llm, PROVIDER } from "./llm.ts";
@@ -67,6 +67,9 @@ Your final answer is posted in the Slack thread as Intern HR, in Slack mrkdwn (*
  * for an intern. It runs an agent with a shell on the front desk, the Slack Web API as Intern HR, the logs and the
  * settings file. HR decides what reaches it; nobody but an admin should.
  */
+const Plan = Schema.Struct({ reply: Schema.String });
+const PLAN_PROMPT = `You are "Intern HR", a Slack bot. An admin just asked you something, and you are about to work on it, which can take a few minutes. Write one short, plain sentence that says what you are going to do, like "On it: moving Hobart under lowpolyphosphorus and reprinting his badge." Promise nothing beyond what they asked. When the message needs no work (thanks, ok, a joke, a question you will answer at once), reply "". Reply with JSON only: {"reply": string}.`;
+
 export class BackOffice extends Context.Service<
 	BackOffice,
 	{
@@ -200,6 +203,12 @@ export class BackOffice extends Context.Service<
 						const c = yield* conversationFor(event.channel, threadTs);
 						const who = yield* slack.userName(event.user ?? "");
 						const text = (event.text ?? "").replaceAll(`<@${slack.botUserId}>`, "").trim();
+						// Say what HR is about to do before the slow part starts.
+						const { reply: plan } = yield* llm.json(Plan, PLAN_PROMPT, `From ${who}:\n${text}`).pipe(
+							Effect.timeout("8 seconds"),
+							Effect.orElseSucceed(() => ({ reply: "" })),
+						);
+						if (plan.trim()) yield* slack.post(event.channel, threadTs, plan.trim().slice(0, 300)).pipe(Effect.ignore);
 						const settled = yield* Effect.promise(async () =>
 							(
 								await c.submit(
