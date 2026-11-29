@@ -82,7 +82,11 @@ export class Office extends Context.Service<
 		/** Deletes a fired intern's Sprite for good, freeing a desk. */
 		retire(sprite: string): Effect.Effect<void, OfficeError>;
 		/** Runs one task to the end. `desk` receives the intern's status lines and hand-in. */
-		work(conversationId: number, input: string, desk: Desk): Effect.Effect<RunOutcome, OfficeError>;
+		/**
+		 * Runs one task to the end. `desk` receives the intern's status lines and hand-in. Without `input`, it rejoins the
+		 * run Pi Durable resumed after a restart and waits for it to finish.
+		 */
+		work(conversationId: number, input: string | undefined, desk: Desk): Effect.Effect<RunOutcome, OfficeError>;
 		/** Everything the intern has been told, thought, said and run, oldest first. */
 		timeline(conversationId: number): Effect.Effect<ReadonlyArray<Step>, OfficeError>;
 		/** Stops whatever the intern is doing; its running task ends as aborted. */
@@ -254,9 +258,12 @@ export class Office extends Context.Service<
 					Effect.gen(function* () {
 						const c = yield* conversation(conversationId);
 						desks.set(conversationId, { ...desk, statuses: 0 });
-						const settled = yield* op("work", async () =>
-							(await c.submit({ type: "input", content: input }, context)).wait(context),
-						);
+						const settled = yield* op("work", async () => {
+							if (input !== undefined)
+								return (await c.submit({ type: "input", content: input }, context)).wait(context);
+							await c.waitForIdle(context);
+							return { status: "done" as const };
+						});
 						const page = yield* op("entries", () => c.entries({}, 30, undefined, context));
 						const lastAnswer = page.items
 							.filter(AssistantEntry.is)

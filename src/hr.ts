@@ -191,7 +191,8 @@ export class Hr extends Context.Service<
 			});
 
 			/** One stint: run the task, then fire. Holds a seat for its whole length. */
-			const shift = Effect.fn("Hr.shift")(function* (intern: Intern, input: string) {
+			/** One stint: run the task, then fire. Without `input`, rejoins a stint a front-desk restart interrupted. */
+			const shift = Effect.fn("Hr.shift")(function* (intern: Intern, input: string | undefined) {
 				const p = personaOf(intern);
 				const start = Date.now();
 				stints.set(intern.number, start);
@@ -206,12 +207,7 @@ export class Hr extends Context.Service<
 				const show = (title: string, done: boolean) =>
 					office.timeline(intern.conversationId).pipe(
 						Effect.map((steps) =>
-							planBlocks(
-								title,
-								steps.filter((s) => s.at >= start - 2000),
-								done,
-								watch,
-							),
+							planBlocks(title, steps.slice(steps.findLastIndex((s) => s.kind === "input") + 1), done, watch),
 						),
 						Effect.flatMap((blocks) => {
 							const json = JSON.stringify(blocks);
@@ -246,6 +242,19 @@ export class Hr extends Context.Service<
 					);
 				stints.delete(intern.number);
 				yield* Fiber.interrupt(live);
+				// A hand-in made before a restart reached a desk that no longer exists; read it back from the transcript.
+				if (!(yield* Ref.get(handedIn))) {
+					const steps = yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []));
+					const last = steps.findLast((s) => s.kind === "tool" && s.name === "hand_in");
+					const args = (last?.kind === "tool" ? last.args : undefined) as Record<string, string> | undefined;
+					if (args?.result)
+						yield* Ref.set(handedIn, {
+							result: args.result,
+							mood: (["smug", "fine", "panicking", "failed"].includes(args.mood ?? "") ? args.mood : "fine") as Mood,
+							lastWords: args.last_words ?? "",
+							jobTitle: args.job_title ?? "Did something, probably",
+						});
+				}
 				const seconds = Math.round((Date.now() - start) / 1000);
 				yield* show(
 					laidOff.has(intern.number)
@@ -505,17 +514,14 @@ export class Hr extends Context.Service<
 						Effect.forkDetach(),
 						Effect.asVoid,
 					),
+				// Pi Durable resumes every interrupted run on its own; HR only has to sit back down next to each one.
 				recover: Effect.gen(function* () {
 					for (const intern of yield* interns.working) {
-						const p = personaOf(intern);
-						yield* slack
-							.post(
-								intern.channel,
-								intern.threadTs,
-								`${badge(p)}'s shift was cut short by a building-wide power outage.`,
-							)
-							.pipe(Effect.ignore);
-						yield* fire(intern, Date.now(), { ok: false, lastAnswer: undefined, reason: "power outage" }, undefined);
+						yield* Effect.logInfo(`rejoining ${badge(personaOf(intern))} after a restart`);
+						yield* withSeat(shift(intern, undefined)).pipe(
+							Effect.catchCause((cause) => Effect.logError("rejoining a shift failed", cause)),
+							Effect.forkDetach(),
+						);
 					}
 				}),
 			});
