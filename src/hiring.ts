@@ -94,7 +94,7 @@ export const makeHiring = (hr: {
 			yield* memory.remember(
 				event.channel,
 				threadTs,
-				{ slackUser: event.user ?? "", name: requester },
+				{ slackUser: event.user ?? "", handle: yield* slack.userHandle(event.user ?? ""), name: requester },
 				event.text ?? "",
 			);
 			const brief = `${assignment(requester, event.text ?? "", task, lines)}${remembered}`;
@@ -278,7 +278,7 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 			yield* memory.remember(
 				event.channel,
 				threadTs,
-				{ slackUser: event.user ?? "", name: requester },
+				{ slackUser: event.user ?? "", handle: yield* slack.userHandle(event.user ?? ""), name: requester },
 				event.text ?? "",
 			);
 			const remembered = yield* recollection(requester, request || "whatever they ask in the thread");

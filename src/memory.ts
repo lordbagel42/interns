@@ -4,10 +4,10 @@ import { AppConfig } from "./config.ts";
 
 /** Who said something in an intern's thread: a person in Slack, or the intern. */
 export type Speaker =
-	| { readonly slackUser: string; readonly name: string }
+	| { readonly slackUser: string; readonly handle: string; readonly name: string }
 	| { readonly intern: number; readonly name: string };
 
-/** A Honcho peer ID from a name: "raygen", "miles", "ines-garcia". Honcho IDs take letters, digits, - and _ only. */
+/** A Honcho peer ID from a Slack username or an intern's name: "raygen", "miles", "ines-garcia". Honcho IDs take letters, digits, - and _ only. */
 const peerId = (name: string) =>
 	name
 		.normalize("NFKD")
@@ -48,7 +48,9 @@ export class Memory extends Context.Service<
 							metadata: { intern: from.intern },
 							configuration: { observeMe: false },
 						})
-					: client.peer(peerId(from.name) || `slack-${from.slackUser}`, { metadata: { slackUser: from.slackUser } });
+					: client.peer(peerId(from.handle) || `slack-${from.slackUser}`, {
+							metadata: { slackUser: from.slackUser, name: from.name },
+						});
 			return Memory.of({
 				remember: (channel, threadTs, from, text) =>
 					Effect.tryPromise(async () => {

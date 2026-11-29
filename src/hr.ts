@@ -557,7 +557,12 @@ export class Hr extends Context.Service<
 								if (quick) yield* slack.post(event.channel, threadTs, quick, personaOf(intern)).pipe(Effect.ignore);
 							}
 							if (!heard) return;
-							yield* memory.remember(event.channel, event.thread_ts, { slackUser: user, name: who }, text);
+							yield* memory.remember(
+								event.channel,
+								event.thread_ts,
+								{ slackUser: user, handle: yield* slack.userHandle(user), name: who },
+								text,
+							);
 							yield* slack.react(event.channel, event.ts, "eyes");
 							return;
 						}

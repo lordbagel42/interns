@@ -126,6 +126,8 @@ export class Slack extends Context.Service<
 		 */
 		confirm(event: MessageEvent): Effect.Effect<boolean>;
 		userName(id: string): Effect.Effect<string>;
+		/** A member's Slack username, their unique handle ("raygen"); the ID when Slack can't say. */
+		userHandle(id: string): Effect.Effect<string>;
 		/** A workspace member's user ID by display name, real name or handle; undefined when nobody matches. */
 		findUser(name: string): Effect.Effect<string | undefined>;
 		/**
@@ -228,6 +230,16 @@ export class Slack extends Context.Service<
 					: call("users.info", () => web.users.info({ user: id })).pipe(
 							Effect.map((r) => r.user?.profile?.display_name || r.user?.real_name || r.user?.name || id),
 							Effect.tap((name) => Effect.sync(() => names.set(id, name))),
+							Effect.orElseSucceed(() => id),
+						);
+
+			const handles = new Map<string, string>();
+			const userHandle = (id: string) =>
+				handles.has(id)
+					? Effect.succeed(handles.get(id) as string)
+					: call("users.info", () => web.users.info({ user: id })).pipe(
+							Effect.map((r) => r.user?.name || id),
+							Effect.tap((handle) => Effect.sync(() => handles.set(id, handle))),
 							Effect.orElseSucceed(() => id),
 						);
 
@@ -439,6 +451,7 @@ export class Slack extends Context.Service<
 						Effect.orElseSucceed(() => false),
 					),
 				userName,
+				userHandle,
 				upload: (channel, threadTs, filename, data, comment, persona) =>
 					!/\.(png|jpe?g|gif|webp)$/i.test(filename)
 						? call("files.uploadV2", () =>
