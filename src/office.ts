@@ -236,7 +236,7 @@ export class Office extends Context.Service<
 		/** The senior engineer an intern's conversation called in, if any. */
 		engineer(conversationId: number): Effect.Effect<OnCall | undefined>;
 		setEngineer(conversationId: number, engineer: OnCall): Effect.Effect<void, OfficeError>;
-		/** Stops every GitHub subscription the intern started. */
+		/** Stops every GitHub subscription the intern started and lets go of their desk's tools; HR calls it on firing. */
 		stopWatches(conversationId: number): Effect.Effect<void>;
 		/** Lets go of the Sprite's connection so it can sleep. Its files stay until the desk goes to someone else. */
 		fire(sprite: string): Effect.Effect<void>;
@@ -512,6 +512,9 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) {
 				work: (conversationId, input, desk) =>
 					Effect.gen(function* () {
 						const c = yield* conversation(conversationId);
+						// The desk stays registered after the run: a reply steered in just after a hand-in can start another
+						// turn before HR is waiting for replies, and that turn's say and other HR tools still need it. HR
+						// drops it with stopWatches when it fires the intern.
 						desks.set(conversationId, desk);
 						const settled = yield* op("work", async () => {
 							if (input !== undefined)
@@ -534,11 +537,7 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) {
 							lastAnswer,
 							reason: settled.status === "done" ? undefined : String((settled as { reason?: unknown }).reason ?? ""),
 						};
-					}).pipe(
-						// Subscriptions outlive a run: an intern who handed in still hears from GitHub while they linger, and
-						// one who is waiting keeps their shift clock going. HR stops them when it fires them.
-						Effect.ensuring(Effect.sync(() => desks.delete(conversationId))),
-					),
+					}),
 				timeline: (conversationId) =>
 					conversation(conversationId).pipe(
 						Effect.flatMap((c) =>
@@ -605,7 +604,11 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) {
 					),
 				listening: (conversationId) =>
 					Effect.sync(() => [...(watches.get(conversationId) ?? [])].some((sub) => sub.running())),
-				stopWatches: (conversationId) => Effect.sync(() => void stopWatches(conversationId)),
+				stopWatches: (conversationId) =>
+					Effect.sync(() => {
+						stopWatches(conversationId);
+						desks.delete(conversationId);
+					}),
 				fire: (name) => Effect.sync(() => sprites.release(name)),
 				diagnose: (name) =>
 					op("diagnose", async () => {
