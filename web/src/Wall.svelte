@@ -108,27 +108,37 @@ const n = (x: number) => x.toLocaleString("en-US");
 			</Card.Root>
 
 			{#if working.length}
-				<section class="flex flex-col gap-4">
-					<h2 class="flex items-center gap-2 text-sm font-medium">
-						<span class="relative flex size-2"
-							><span class="absolute inline-flex size-full animate-ping rounded-full bg-brand opacity-75"></span><span
-								class="relative inline-flex size-2 rounded-full bg-brand"
-							></span></span
-						>
-						On the clock
+				<section class="flex flex-col gap-3">
+					<h2 class="text-sm font-medium">
+						On the clock <span class="text-muted-foreground">· {n(working.length)}</span>
 					</h2>
-					<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+					<ul class="divide-y rounded-xl border">
 						{#each working as i (i.number)}
-							<Card.Root class="flex-row items-center gap-4 px-5 ring-brand/30">
-								{@render avatar(i)}
+							<li class="flex items-center gap-3 px-4 py-3">
+								<img src={i.portrait} alt="" class="size-9 shrink-0 rounded-lg bg-muted" />
 								<div class="min-w-0 flex-1">
-									<div class="truncate font-medium">{i.name}</div>
-									<div class="truncate font-mono text-xs text-muted-foreground">Intern #{n(i.number)}</div>
+									<div class="truncate text-sm font-medium">{i.name}</div>
+									<div class="truncate text-xs text-muted-foreground">
+										<span class="font-mono">#{n(i.number)}</span> · {i.school}
+									</div>
 								</div>
-								<div class="font-mono text-lg tabular-nums text-brand">{clock(now - (i.clockedInAt ?? now))}</div>
-							</Card.Root>
+								<span class="flex items-center gap-2 font-mono text-xs tabular-nums text-muted-foreground" title="Time on this shift">
+									<span class="size-1.5 rounded-full bg-emerald-400"></span>{clock(now - (i.clockedInAt ?? now))}
+								</span>
+								{#if i.slack}
+									<a
+										href={i.slack}
+										target="_blank"
+										rel="noreferrer"
+										class="text-xs text-muted-foreground hover:text-foreground"
+										aria-label={`${i.name}'s Slack thread`}
+									>
+										<ExternalLinkIcon class="size-3.5" />
+									</a>
+								{/if}
+							</li>
 						{/each}
-					</div>
+					</ul>
 				</section>
 			{/if}
 
