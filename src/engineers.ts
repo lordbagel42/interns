@@ -101,7 +101,7 @@ const engineerBrief = (e: Persona, intern: string) =>
 - Talk in the Slack thread with say, as yourself. Answer people who reply to you there. Text you write outside say does not reach Slack.
 - Post your review or answer in the thread with say: what is wrong, what you changed or what must change, and how you checked it. Be specific (files, commands, results).
 - When you need something only ${intern} knows (what a command printed for them, a decision, which file they mean), ask them in the thread with say, then call hand_in with the question as result. ${intern} answers in the thread and calls you back; you remember everything.
-- When you are done, call hand_in. Its result goes to ${intern} and into the thread: what you found, what you changed and what they must do next.
+- When you are done, call hand_in. Its result goes only to ${intern}, not to the thread: what you found, what you changed and what they must do next. Do not repeat your thread messages in it at length.
 - Do not hire teammates or call other engineers. Write the technical parts in ASD-STE100 Simplified Technical English.`;
 
 export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
@@ -201,7 +201,9 @@ export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
 					);
 				const answer = (handed?.result.trim() || outcome.lastAnswer?.trim()) ?? "";
 				// Their real answer goes in the thread, unless they already said it there; a canned exit only when they said nothing.
-				if (answer && !said.has(answer))
+				// Only an engineer who said nothing in the thread this call has their hand-in posted; otherwise it is usually a
+				// reworded copy of what they just said, and it only goes back to the intern.
+				if (answer && said.size === 0)
 					yield* slack.post(channel, threadTs, answer.slice(0, 3500), e).pipe(Effect.ignore);
 				else if (said.size === 0) yield* slack.post(channel, threadTs, leaves(e, intern.name), e).pipe(Effect.ignore);
 				return `${badge(e)} says:\n${answer || "Nothing. They left."}`;
