@@ -12,6 +12,10 @@ if [ ! -x "$cli" ]; then
 	echo "firecrawl: installing firecrawl-cli $version (once)..." >&2
 	"$npm" install -g --silent --prefix "$prefix" "firecrawl-cli@$version" >&2
 fi
+# The gateway answers 403 to the developer index, which is keyless, so that one command goes to Firecrawl directly.
+if [ "${1:-}" = developer ] && [ -z "${FIRECRAWL_API_URL:-}" ]; then
+	export FIRECRAWL_API_URL=https://api.firecrawl.dev
+fi
 if [ -z "${FIRECRAWL_API_URL:-}" ]; then
 	FIRECRAWL_API_URL=$(curl -fsS -m 15 https://api.sprites.dev/v1/gateway/list |
 		python3 -c 'import json,sys
