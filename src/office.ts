@@ -112,6 +112,8 @@ export class Office extends Context.Service<
 		steer(conversationId: number, text: string): Effect.Effect<boolean>;
 		/** Replaces the intern's standing instructions, e.g. a new style brief on rehire. */
 		brief(conversationId: number, instructions: string): Effect.Effect<void, OfficeError>;
+		/** The desk's public URL, which wakes the Sprite and reaches the intern's http_port service. */
+		url(sprite: string): Effect.Effect<string | undefined>;
 		/** Lets go of the Sprite's connection so it can sleep. Its files stay until the desk goes to someone else. */
 		fire(sprite: string): Effect.Effect<void>;
 		/** Setup progress, load, disk and memory of a Sprite, as text for a bug report. */
@@ -285,6 +287,8 @@ export class Office extends Context.Service<
 								{ input: PROVISION },
 							);
 							await until(name, 900, "test", ["-f", "/home/sprite/.intern-ready"]);
+							// Demos are for the Slack thread, so anyone with the link may open them.
+							await sprite.updateURLSettings({ auth: "public" });
 							await (await sprite.createCheckpoint("golden")).processAll(() => {});
 							const golden = (await sprite.listCheckpoints()).find((c) => c.comment === "golden");
 							if (!golden) throw new Error(`${name}: golden checkpoint missing`);
@@ -299,6 +303,8 @@ export class Office extends Context.Service<
 					op("resetDesk", async () => {
 						sprites.release(name);
 						await (await client.sprite(name).restoreCheckpoint(golden)).processAll(() => {});
+						// Desks set up before demos went public are still private.
+						await client.updateURLSettings(name, { auth: "public" });
 						await until(name, 90, "pg_isready", ["-q"]);
 					}),
 				destroy: (name) =>
@@ -402,6 +408,11 @@ export class Office extends Context.Service<
 					conversation(conversationId).pipe(
 						Effect.flatMap((c) => op("brief", () => c.configure({ instructions }, context))),
 						Effect.asVoid,
+					),
+				url: (name) =>
+					Effect.tryPromise(() => client.getSprite(name)).pipe(
+						Effect.map((info) => info.url),
+						Effect.orElseSucceed(() => undefined),
 					),
 				fire: (name) => Effect.sync(() => sprites.release(name)),
 				diagnose: (name) =>

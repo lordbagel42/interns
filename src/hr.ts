@@ -81,7 +81,8 @@ How your shift works:
 - "say" posts a short message in the thread: a status line when it helps (starting something slow, hitting a snag), or an answer to someone's reply. Post only when it helps; keep each one short.
 - "report_issue" sends a bug report to the people who run Intern HR. Use it whenever your own setup gets in the way: a tool missing or failing to install, setup that never finishes, the network, disk or memory, one of your tools misbehaving, confusing messages from HR. Include the exact commands and errors. It doesn't end your shift: work around the problem if you can, and mention it in your hand-in if it blocked you. Bugs in the code you were asked to work on aren't HR's problem; those go in your hand-in.
 - When the task is done, or you are truly stuck, call "hand_in" exactly once. "result" is the deliverable: correct, useful Slack mrkdwn in the conversation's tone, without persona jokes getting in the way. The joke belongs in "last_words".
-- Keep every command short (a minute or two at most). Replies from Slack only reach you between tool calls, so a long sleep, a watch loop, or "keeping something open" in bash makes you deaf to the thread. Run anything long-lived (servers, tunnels, workers) as a service with sprite_service instead, then keep going.
+- Keep every command short (a minute or two at most). Replies from Slack only reach you between tool calls, so a long sleep, a watch loop, or "keeping something open" in bash makes you deaf to the thread. Run anything long-lived (servers, workers) as a service with sprite_service instead, then keep going.
+- To show people something on the web, serve it from a sprite_service with http_port and share your computer's URL (sprite_url); it's public. It keeps working after you're fired: your computer sleeps, and opening the URL wakes it and restarts your services, until your desk goes to the next intern. Don't use tunnels (cloudflared, ngrok, localtunnel): they die as soon as your computer sleeps.
 - After hand_in you are fired. That's how internships work here. Don't take it personally.`;
 
 const transcript = (lines: ReadonlyArray<ContextLine>) =>
@@ -158,15 +159,30 @@ export class Hr extends Context.Service<
 								free.toSorted((x, y) => (at(x)?.firedAt ?? 0) - (at(y)?.firedAt ?? 0))[0];
 							if (!pick) return undefined;
 							const previous = at(pick);
-							if (previous && previous.number !== number) {
-								yield* interns.update(previous.number, { status: "retired" });
-								yield* Effect.logInfo(`${badge(personaOf(previous))} retired; ${pick.name} goes to #${number}`);
+							const evicted = previous && previous.number !== number ? previous : undefined;
+							if (evicted) {
+								yield* interns.update(evicted.number, { status: "retired" });
+								yield* Effect.logInfo(`${badge(personaOf(evicted))} retired; ${pick.name} goes to #${number}`);
 							}
 							yield* interns.saveDesk({ ...pick, occupant: number });
-							return pick;
+							return { desk: pick, evicted };
 						}),
 					);
-					if (claimed) return claimed;
+					if (claimed) {
+						// The evicted intern's demos lived on that desk; tell their thread before the desk is wiped.
+						if (claimed.evicted) {
+							const { name, channel, threadTs } = claimed.evicted;
+							const url = yield* office.url(claimed.desk.name);
+							yield* slack
+								.post(
+									channel,
+									threadTs,
+									`:package: ${name}'s desk just went to Intern #${number.toLocaleString("en-US")}, so anything ${name} left running there${url ? ` (like ${url})` : ""} is offline now. Rehire ${name} in this thread and they'll set it back up.`,
+								)
+								.pipe(Effect.ignore);
+						}
+						return claimed.desk;
+					}
 					if (!waited) yield* onWait;
 					waited = true;
 					yield* Effect.sleep("3 seconds");
