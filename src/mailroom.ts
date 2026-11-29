@@ -39,7 +39,7 @@ export class Mailroom extends Context.Service<
 	static readonly layer = Layer.effect(
 		Mailroom,
 		Effect.gen(function* () {
-			const { mailSecret, mailUrl } = yield* AppConfig;
+			const { mailSecret, mailUrl, sitesSecret } = yield* AppConfig;
 			const interns = yield* Interns;
 			const office = yield* Office;
 			const secret = Option.map(mailSecret, Redacted.value);
@@ -58,15 +58,22 @@ export class Mailroom extends Context.Service<
 				}).pipe(Effect.catchCause((cause) => Effect.logWarning(`opening ${badge(p)}'s mailbox failed`, cause)));
 
 			return Mailroom.of({
-				instructions: (p) =>
-					Option.match(secret, {
-						onNone: () => Effect.succeed(instructions(p, undefined)),
+				instructions: (p) => {
+					// The intern-sites Worker checks the same signature (sites/src/index.ts); the key follows the intern's number.
+					const siteKey = Option.match(sitesSecret, {
+						onNone: () => undefined,
+						onSome: (s) =>
+							`${p.number}.${createHmac("sha256", Redacted.value(s)).update(`site:${p.number}`).digest("hex").slice(0, 24)}`,
+					});
+					return Option.match(secret, {
+						onNone: () => Effect.succeed(instructions(p, undefined, siteKey)),
 						onSome: (s) =>
 							open(s, p).pipe(
 								Effect.forkDetach(),
-								Effect.as(instructions(p, { address: `${mailbox(p)}@${DOMAIN}`, key: key(s, mailbox(p)) })),
+								Effect.as(instructions(p, { address: `${mailbox(p)}@${DOMAIN}`, key: key(s, mailbox(p)) }, siteKey)),
 							),
-					}),
+					});
+				},
 				arrived: (authorization, note) =>
 					Effect.gen(function* () {
 						const s = Option.getOrUndefined(secret);

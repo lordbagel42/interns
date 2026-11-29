@@ -1,0 +1,121 @@
+#!/usr/bin/env node
+// site: publish a page or a whole static site to intern-sites.raygen.dev/<name>/, where it stays after the desk goes
+// to the next intern. Goes through the intern-sites Sprites connector (sites/ in the Intern HR repo). The key comes
+// from the intern's brief, because teammates share one desk.
+
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, join, relative, sep } from "node:path";
+
+const USAGE = `site: publish to https://intern-sites.raygen.dev/<name>/, public and permanent. Put your site key from your brief in SITE_KEY.
+
+  SITE_KEY=<key> site publish DIR --name NAME [--title TEXT] [--spa]
+        every file in DIR; DIR/index.html is the home page (skips .git, node_modules and dotfiles)
+  SITE_KEY=<key> site publish FILE.html --name NAME [--title TEXT]
+        one page; it becomes the home page
+  SITE_KEY=<key> site list            the sites you published
+  SITE_KEY=<key> site retire NAME     take one of your sites down for good
+
+NAME is lowercase letters, digits and dashes, like blow-up-lowpolyphosphorus. Publishing again to a name you own
+replaces it. A name somebody else owns is theirs. --spa sends unknown paths to index.html (client-side routing).
+Link assets with relative paths (assets/app.js, or Vite's base: "./"), since the site lives under /<name>/.
+Limits: 25 MB a file, 100 MB and 2000 files a site.`;
+
+const die = (message) => {
+	console.error(message);
+	process.exit(1);
+};
+const args = process.argv.slice(2);
+const flag = (name) => {
+	const i = args.indexOf(`--${name}`);
+	if (i < 0) return undefined;
+	const value = args[i + 1];
+	args.splice(i, 2);
+	return value ?? "";
+};
+const has = (name) => {
+	const i = args.indexOf(`--${name}`);
+	if (i >= 0) args.splice(i, 1);
+	return i >= 0;
+};
+
+const key = flag("key") ?? process.env.SITE_KEY;
+const name = flag("name");
+const title = flag("title");
+const spa = has("spa");
+const [command, ...rest] = args;
+if (!command || command === "help" || command === "--help") die(USAGE);
+if (!key) die("Set SITE_KEY to the site key from your brief, like: SITE_KEY=<key> site list");
+
+const list = await fetch("https://api.sprites.dev/v1/gateway/list").then((r) => r.json());
+const base = list.connections?.find((c) => c.display_name === "intern-sites")?.gateway_base_url;
+if (!base) die("The intern-sites connector is missing from the gateway. Report it with report_issue.");
+
+const call = async (path, init) => {
+	const res = await fetch(`${base}/k/${encodeURIComponent(key)}${path}`, init);
+	if (!res.ok) die(`site: ${res.status} ${(await res.text()).slice(0, 500)}`);
+	return res.json();
+};
+
+/** Every file to publish, as [path in the site, path on disk]. */
+const collect = (target) => {
+	const stat = statSync(target, { throwIfNoEntry: false }) ?? die(`site: ${target} does not exist.`);
+	if (stat.isFile()) {
+		const file = basename(target);
+		return [[/\.html?$/i.test(file) ? "index.html" : file, target]];
+	}
+	const out = [];
+	const walk = (dir) => {
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+			const full = join(dir, entry.name);
+			if (entry.isDirectory()) walk(full);
+			else if (entry.isFile()) out.push([relative(target, full).split(sep).join("/"), full]);
+		}
+	};
+	walk(target);
+	return out;
+};
+
+if (command === "publish") {
+	const target = rest[0] ?? die("Usage: site publish DIR|FILE --name NAME");
+	if (!name) die("Give the site a name with --name, like --name blow-up-lowpolyphosphorus.");
+	const files = collect(target);
+	if (files.length === 0) die(`site: ${target} has no files to publish.`);
+	if (!files.some(([path]) => path === "index.html"))
+		console.error("Note: there is no index.html, so the site's home page will be a 404. Link straight to a file.");
+	const version = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+	const queue = [...files];
+	let sent = 0;
+	await Promise.all(
+		Array.from({ length: 6 }, async () => {
+			for (let next = queue.shift(); next; next = queue.shift()) {
+				const [path, full] = next;
+				const body = readFileSync(full);
+				await call(`/sites/${name}/v/${version}/${path.split("/").map(encodeURIComponent).join("/")}`, {
+					method: "PUT",
+					body,
+					headers: { "content-length": String(body.byteLength) },
+				});
+				sent++;
+				if (files.length > 20 && sent % 20 === 0) console.error(`uploaded ${sent}/${files.length}`);
+			}
+		}),
+	);
+	const site = await call(`/sites/${name}/publish`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ version, files: files.map(([path]) => path), spa, ...(title ? { title } : {}) }),
+	});
+	console.log(`Published ${site.files} file(s), ${(site.bytes / 1024).toFixed(0)} KB: ${site.url}`);
+} else if (command === "list") {
+	const sites = await call("/sites");
+	console.log(
+		sites.length
+			? sites.map((s) => `${s.url}  ${s.title}  (${s.files} files, ${s.published_at.slice(0, 10)})`).join("\n")
+			: "You have no sites yet.",
+	);
+} else if (command === "retire") {
+	const target = rest[0] ?? die("Usage: site retire NAME");
+	await call(`/sites/${target}`, { method: "DELETE" });
+	console.log(`Retired ${target}. Its URL is gone.`);
+} else die(USAGE);

@@ -64,7 +64,7 @@ const openuiFiles = (): Record<string, string> => {
 
 /** Commands from sprite/ installed on each reset like the OpenUI files, so a deploy updates them on every desk. */
 const COMMANDS = Object.fromEntries(
-	["firecrawl", "mail", "git-remote-gh"].map((name) => [
+	["firecrawl", "mail", "site", "git-remote-gh"].map((name) => [
 		name,
 		readFileSync(new URL(`../sprite/${name}`, import.meta.url), "utf8"),
 	]),

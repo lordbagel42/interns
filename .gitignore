@@ -7,3 +7,6 @@ slack/.slack/cache/
 web/dist/
 sprite/openui/dist/
 mail/.wrangler/
+sites/.wrangler/
+sites/.dev.vars
+mail/.dev.vars
