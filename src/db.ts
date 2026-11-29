@@ -103,6 +103,8 @@ export class Interns extends Context.Service<
 		update(number: number, patch: Partial<Intern>): Effect.Effect<void>;
 		/** Marks an event ID as seen; false if it was already. Slack retries deliveries. */
 		claimEvent(eventId: string): Effect.Effect<boolean>;
+		/** Records what HR did with a claimed event, such as why it ignored it. */
+		noteEvent(eventId: string, outcome: string): Effect.Effect<void>;
 		/** Hire requests (Slack message events, as JSON) whose intern is not on record yet, by channel:threadTs. */
 		savePendingHire(key: string, event: string): Effect.Effect<void>;
 		dropPendingHire(key: string): Effect.Effect<void>;
@@ -198,6 +200,8 @@ export class Interns extends Context.Service<
 						Effect.map((r) => r.length > 0),
 						Effect.orDie,
 					),
+				noteEvent: (eventId, outcome) =>
+					sql`UPDATE slack_events SET outcome = ${outcome} WHERE id = ${eventId}`.pipe(Effect.asVoid, Effect.ignore),
 			});
 		}),
 	);
@@ -293,6 +297,11 @@ const Migrations = SqliteMigrator.layer({
 				state TEXT NOT NULL
 			)`;
 			yield* sql`CREATE INDEX leaves_waiting ON leaves (state, firesAt)`;
+		}),
+		"0011_event_outcomes": Effect.gen(function* () {
+			const sql = yield* SqlClient.SqlClient;
+			// Why HR answered or ignored each Slack message, for questions after Fly's log buffer has rolled over.
+			yield* sql`ALTER TABLE slack_events ADD COLUMN outcome TEXT`;
 		}),
 	}),
 });

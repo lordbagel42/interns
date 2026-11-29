@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { Effect, Option, Redacted } from "effect";
-import { EXIT_INTERVIEW_PROMPT, ExitReport, STINT_START } from "./briefs.ts";
+import { EXIT_INTERVIEW_PROMPT, ExitReport, STINT_START, transcript } from "./briefs.ts";
 import { AppConfig } from "./config.ts";
-import { type Intern, personaOf } from "./db.ts";
+import { type Intern, Interns, personaOf } from "./db.ts";
 import { Llm } from "./llm.ts";
 import { type Issue, Office } from "./office.ts";
 import { badge } from "./persona.ts";
-import { Slack } from "./slack.ts";
+import { type MessageEvent, Slack } from "./slack.ts";
 import { describeStep, statsOf } from "./timeline.ts";
 
 /** Bug reports for the maintainers; `stints` says when each working intern's current stint began. */
@@ -16,6 +16,7 @@ export const makeReporter = (watchUrl: (intern: Intern) => string, stints: Reado
 		const llm = yield* Llm;
 		const office = yield* Office;
 		const slack = yield* Slack;
+		const interns = yield* Interns;
 
 		/**
 		 * Sends a bug report about an intern's shift with its Sprite's health to the maintainers: the intern's own, or
@@ -114,5 +115,30 @@ export const makeReporter = (watchUrl: (intern: Intern) => string, stints: Reado
 				Effect.ignore,
 			);
 
-		return { report, exitInterview };
+		/** A maintainer's BUGREPORT in Slack: everything after the keyword is their instructions for whoever fixes it. */
+		const bugreport = (event: MessageEvent) =>
+			Effect.gen(function* () {
+				const threadTs = event.thread_ts ?? event.ts;
+				const current = event.thread_ts ? yield* interns.byThread(event.channel, event.thread_ts) : Option.none();
+				const lines = yield* slack.context(event.channel, event.thread_ts);
+				const note = (event.text ?? "").replace(/\bBUGREPORT\b:?/g, "").trim();
+				const who = yield* slack.userName(event.user as string);
+				const id = yield* report(
+					Option.getOrElse(current, () => ({ channel: event.channel, threadTs })),
+					{
+						title: `BUGREPORT from ${who}${note ? `: ${note.split("\n")[0]?.slice(0, 150)}` : ""}`,
+						details: `The Slack ${event.thread_ts ? "thread" : "channel"}, oldest first:\n${transcript(lines.slice(-40))}`,
+					},
+					"bugreport",
+					note.slice(0, 4000) || undefined,
+				);
+				yield* slack.react(event.channel, event.ts, id ? "bug" : "x");
+				if (!id)
+					yield* slack
+						.post(event.channel, threadTs, "Couldn't send that bug report; the front desk's logs say why.")
+						.pipe(Effect.ignore);
+				return id;
+			});
+
+		return { report, bugreport, exitInterview };
 	});

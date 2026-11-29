@@ -125,7 +125,7 @@ export class Hr extends Context.Service<
 			const { claimDesk, furnish } = desks;
 			const { board, teamwork, roster } = yield* makeTeams;
 			const { elsewhere, remember, unsend, postElsewhere } = yield* makeElsewhere;
-			const { report, exitInterview } = yield* makeReporter(watchUrl, stints);
+			const { report, bugreport, exitInterview } = yield* makeReporter(watchUrl, stints);
 			const { nextNumber, cast, onboard, onboardingFailed } = yield* makeOnboarding(watchUrl);
 			const { waitlist, letGo } = yield* makeWaitlist({ onShift, lingering, stints, dismiss });
 			const quickReply = yield* makeQuickReply;
@@ -524,9 +524,14 @@ export class Hr extends Context.Service<
 				const text = event.text ?? "";
 				const user = event.user as string;
 				const threadTs = event.thread_ts ?? event.ts;
+				// What HR did with each message, in the logs and on its slack_events row, so a message nobody answered says why.
+				const decide = (why: string) =>
+					Effect.logInfo(`message ${event.channel}:${event.ts} from ${user}: ${why}`).pipe(
+						Effect.andThen(interns.noteEvent(`${event.channel}:${event.ts}`, why)),
+					);
 				// "@Intern HR !stop" ends whatever is running in this thread now; replies afterwards still work (RFC i).
 				if (event.thread_ts && isStop(event.slackText ?? text, slack.botUserId)) {
-					if (!(yield* slack.confirm(event))) return;
+					if (!(yield* slack.confirm(event))) return yield* decide("Slack could not confirm it");
 					for (const intern of yield* interns.inThread(event.channel, event.thread_ts))
 						if (intern.status === "working") {
 							stopped.add(intern.number);
@@ -534,7 +539,7 @@ export class Hr extends Context.Service<
 						}
 					yield* engineers.stop(event.channel, event.thread_ts);
 					yield* slack.react(event.channel, event.ts, "octagonal_sign");
-					return;
+					return yield* decide("!stop: stopped the thread's interns and engineers");
 				}
 				// Slack's action token lets interns in this thread search; events aren't signed, so only a confirmed one counts.
 				const actionToken = event.action_token ?? event.assistant_thread?.action_token;
@@ -547,27 +552,9 @@ export class Hr extends Context.Service<
 
 				// A maintainer's BUGREPORT anywhere HR can see it is a bug report about Intern HR itself, not a message to anyone.
 				if (canBugreport(user, bugreportUsers) && /\bBUGREPORT\b/.test(text)) {
-					if (!(yield* slack.confirm(event))) return;
-					const current = event.thread_ts ? yield* interns.byThread(event.channel, event.thread_ts) : Option.none();
-					const lines = yield* slack.context(event.channel, event.thread_ts);
-					// Everything after the keyword is the reporter's instructions for whoever fixes it.
-					const note = text.replace(/\bBUGREPORT\b:?/g, "").trim();
-					const who = yield* slack.userName(user);
-					const id = yield* report(
-						Option.getOrElse(current, () => ({ channel: event.channel, threadTs })),
-						{
-							title: `BUGREPORT from ${who}${note ? `: ${note.split("\n")[0]?.slice(0, 150)}` : ""}`,
-							details: `The Slack ${event.thread_ts ? "thread" : "channel"}, oldest first:\n${transcript(lines.slice(-40))}`,
-						},
-						"bugreport",
-						note.slice(0, 4000) || undefined,
-					);
-					yield* slack.react(event.channel, event.ts, id ? "bug" : "x");
-					if (!id)
-						yield* slack
-							.post(event.channel, threadTs, "Couldn't send that bug report; the front desk's logs say why.")
-							.pipe(Effect.ignore);
-					return;
+					if (!(yield* slack.confirm(event))) return yield* decide("Slack could not confirm it");
+					const id = yield* bugreport(event);
+					return yield* decide(`BUGREPORT: ${id ?? "failed to send"}`);
 				}
 
 				// An admin's message in a thread the back office answered goes on to it, unless an intern is on the clock there:
@@ -578,8 +565,10 @@ export class Hr extends Context.Service<
 					(yield* backOffice.handles(event.channel, event.thread_ts)) &&
 					!(yield* interns.inThread(event.channel, event.thread_ts)).some((i) => i.status === "working") &&
 					(yield* slack.confirm(event))
-				)
+				) {
+					yield* decide("admin's reply in a back office thread: to the back office");
 					return yield* backOffice.handle(event);
+				}
 
 				// A reply in the thread of an intern on leave wakes them early with it, and ends their leave.
 				if (event.thread_ts) {
@@ -589,7 +578,7 @@ export class Hr extends Context.Service<
 						const who = yield* slack.userName(user);
 						yield* wake(away, leave, `${who} replied in your thread before your leave ended:\n${text}`);
 						yield* slack.react(event.channel, event.ts, "eyes");
-						return;
+						return yield* decide(`woke ${badge(personaOf(away))} from leave`);
 					}
 				}
 
@@ -600,13 +589,13 @@ export class Hr extends Context.Service<
 					const crew = (yield* interns.inThread(event.channel, event.thread_ts)).filter((i) => i.status === "working");
 					const lead = crew[0];
 					if (lead) {
-						if (!(yield* slack.confirm(event))) return;
+						if (!(yield* slack.confirm(event))) return yield* decide("Slack could not confirm it");
 						confirmed = true;
 						const who = yield* slack.userName(user);
 						// A reply that names the senior engineer on the job is for them.
 						if (yield* engineers.steer(event.channel, event.thread_ts, who, text)) {
 							yield* slack.react(event.channel, event.ts, "eyes");
-							return;
+							return yield* decide("reply for the senior engineer");
 						}
 						const lines = yield* slack.context(event.channel, event.thread_ts, 12);
 						const names = crew.map((i) => i.name).join(", ");
@@ -617,12 +606,13 @@ export class Hr extends Context.Service<
 								`The ${crew.length > 1 ? `interns are a team: ${names}` : `intern is ${lead.name}`}, hired by ${lead.requester}.\n\nRecent thread, oldest first:\n${transcript(lines)}\n\nNew message from ${who}:\n${text}`,
 							)
 							.pipe(Effect.orElseSucceed(() => ({ to: "intern" as const })));
-						yield* Effect.logInfo(`reply in ${badge(personaOf(lead))}'s thread from ${who}: ${to}`);
-						if (to === "nobody") return;
-						if (to === "hr")
+						if (to === "nobody") return yield* decide(`reply in ${badge(personaOf(lead))}'s thread, for nobody`);
+						if (to === "hr") {
+							yield* decide(`reply triage: for HR${backOffice.isAdmin(user) ? "" : ", not an admin"}`);
 							return yield* backOffice.isAdmin(user)
 								? backOffice.handle(event)
 								: slack.post(event.channel, threadTs, NOT_AN_ADMIN).pipe(Effect.ignore);
+						}
 						// A reply that names someone on a team is for them; otherwise it's for everyone.
 						const named = crew.filter((i) =>
 							new RegExp(`\\b${i.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text),
@@ -634,11 +624,11 @@ export class Hr extends Context.Service<
 								yield* slack
 									.post(event.channel, threadTs, `Only ${lead.requester}, who hired ${names}, can fire them.`)
 									.pipe(Effect.ignore);
-								return;
+								return yield* decide("fire refused: not the hirer");
 							}
 							for (const intern of targets) yield* dismiss(intern, `by ${who}`);
 							yield* slack.react(event.channel, event.ts, "wave");
-							return;
+							return yield* decide(`fired ${targets.map((i) => i.name).join(", ")}`);
 						}
 						if (to === "intern") {
 							let heard = false;
@@ -669,7 +659,7 @@ export class Hr extends Context.Service<
 								// Only an intern who will get the message speaks for it.
 								if (quick) yield* slack.post(event.channel, threadTs, quick, personaOf(intern)).pipe(Effect.ignore);
 							}
-							if (!heard) return;
+							if (!heard) return yield* decide("reply for the intern, but nobody could be steered");
 							yield* memory.remember(
 								event.channel,
 								event.thread_ts,
@@ -677,7 +667,7 @@ export class Hr extends Context.Service<
 								text,
 							);
 							yield* slack.react(event.channel, event.ts, "eyes");
-							return;
+							return yield* decide(`reply passed to ${targets.map((i) => i.name).join(", ")}`);
 						}
 						newRequest = true;
 					}
@@ -701,9 +691,10 @@ export class Hr extends Context.Service<
 								mailbox,
 								`${note}\nYou're still here after handing in: do what it needs, then call hand_in again.`,
 							);
-						else if (!(yield* office.steer(intern.conversationId, note))) return;
+						else if (!(yield* office.steer(intern.conversationId, note)))
+							return yield* decide(`${badge(personaOf(intern))} could not be steered with a reply elsewhere`);
 						yield* slack.react(event.channel, event.ts, "eyes");
-						return;
+						return yield* decide(`reply elsewhere passed to ${badge(personaOf(intern))}`);
 					}
 				}
 
@@ -712,13 +703,12 @@ export class Hr extends Context.Service<
 					text.replace(/<@[A-Z0-9]+>/g, ""),
 				);
 				if (rehireMatch) {
-					if (!(yield* slack.confirm(event))) return;
+					if (!(yield* slack.confirm(event))) return yield* decide("Slack could not confirm it");
 					if (!canHire(user, hireUsers)) {
-						yield* Effect.logInfo(`refused a rehire by ${user}: not on HIRE_USERS`);
 						yield* slack
 							.post(event.channel, threadTs, "Only people on the hire list can start an intern. Ask raygen to add you.")
 							.pipe(Effect.ignore);
-						return;
+						return yield* decide("rehire refused: not on HIRE_USERS");
 					}
 					const who = (rehireMatch[1] as string).replaceAll(",", "");
 					const found = /^\d+$/.test(who)
@@ -726,18 +716,19 @@ export class Hr extends Context.Service<
 						: yield* interns.byName(who);
 					if (found.length === 0) {
 						yield* slack.post(event.channel, threadTs, `HR has no record of an intern called "${who}".`);
-						return;
+						return yield* decide(`rehire: no intern called ${who}`);
 					}
 					if (found.length > 1) {
 						const options = found.map((i) => `\`rehire #${i.number}\` (${i.jobTitle ?? "no record"})`).join(", ");
 						yield* slack.post(event.channel, threadTs, `Several former interns go by ${who}. Specify: ${options}`);
-						return;
+						return yield* decide(`rehire: several interns called ${who}`);
 					}
 					const former = found[0] as Intern;
 					if (former.status === "working") {
 						yield* slack.post(event.channel, threadTs, `${badge(personaOf(former))} is already on the clock.`);
-						return;
+						return yield* decide(`rehire: ${badge(personaOf(former))} is already working`);
 					}
+					yield* decide(`rehiring ${badge(personaOf(former))}`);
 					const requester = yield* slack.userName(user);
 					const seated = yield* waitlist(event.channel, threadTs, user);
 					yield* withSeat(
@@ -760,17 +751,18 @@ export class Hr extends Context.Service<
 					event.type === "app_mention" ||
 					text.includes(`<@${slack.botUserId}>`);
 				// "intern" asks for an intern; "HR" (capitals, as a word) talks to HR itself, which triage sends to the back office.
-				if (!direct && !/\binterns?\b/i.test(text) && !/\bHR\b/.test(text)) return;
+				if (!direct && !/\binterns?\b/i.test(text) && !/\bHR\b/.test(text))
+					return yield* decide('not addressed: no mention, DM, "intern" or "HR"');
 				const seen = Date.now();
 				if (!confirmed && !(yield* slack.confirm(event))) {
-					yield* Effect.logWarning(`ignored an event Slack could not confirm (${event.channel} ${event.ts})`);
-					return;
+					return yield* decide("Slack could not confirm it");
 				}
 				// A nudge ("hey intern ^^") while the thread's first request is still being screened or onboarded must not
 				// hire a second intern: wait for that, then route it again, usually as a reply to the new intern.
 				const key = `${event.channel}:${threadTs}`;
 				const pending = pendingHires.get(key);
 				if (pending && !newRequest) {
+					yield* decide("waiting for this thread's hire, then routing it again");
 					yield* Deferred.await(pending);
 					return yield* route(event);
 				}
@@ -785,10 +777,9 @@ export class Hr extends Context.Service<
 						`Conversation (oldest first):\n${transcript(lines)}\n\nMessage to screen:\n${text}`,
 					)
 					.pipe(Effect.orElseSucceed(() => ({ for_intern: direct, for_hr: false, task: text, team: 1 })));
-				yield* Effect.logInfo(
-					`triaged ${event.channel}:${event.ts} in ${((Date.now() - seen) / 1000).toFixed(1)}s: ${triage.for_intern}`,
-				);
+				const took = `${((Date.now() - seen) / 1000).toFixed(1)}s`;
 				if (triage.for_hr) {
+					yield* decide(`triage (${took}): for HR${backOffice.isAdmin(user) ? "" : ", not an admin"}`);
 					yield* release;
 					return yield* backOffice.isAdmin(user)
 						? backOffice.handle(event)
@@ -796,6 +787,7 @@ export class Hr extends Context.Service<
 				}
 				// Mentioning HR is not a task by itself: "@Intern HR" alone or "@Intern HR thanks" hires nobody.
 				if (!triage.for_intern && !newRequest) {
+					yield* decide(`triage (${took}): no task for an intern`);
 					if (direct && !text.replace(/<@[A-Z0-9]+>/g, "").trim())
 						yield* slack
 							.post(
@@ -807,12 +799,13 @@ export class Hr extends Context.Service<
 					return yield* release;
 				}
 				if (!canHire(user, hireUsers)) {
-					yield* Effect.logInfo(`refused a hire by ${user}: not on HIRE_USERS`);
+					yield* decide("hire refused: not on HIRE_USERS");
 					return yield* release;
 				}
 				const requester = yield* slack.userName(user);
 				const task = triage.task || text;
 				const size = Math.max(1, Math.round(triage.team ?? 1));
+				yield* decide(`triage (${took}): hiring ${size} for ${requester}: ${task.slice(0, 120)}`);
 				// Saved until the intern is on record, so a restart mid-onboarding replays the request instead of losing it.
 				yield* interns.savePendingHire(key, JSON.stringify(event));
 				const seated = yield* waitlist(event.channel, threadTs, user);
@@ -833,18 +826,24 @@ export class Hr extends Context.Service<
 					if (
 						!event.user ||
 						event.bot_id ||
-						ignoredByRfc(event.text, slack.botUserId) ||
+						event.user === slack.botUserId ||
 						(event.subtype && !["thread_broadcast", "file_share"].includes(event.subtype))
 					)
 						return Effect.void;
-					if (event.user === slack.botUserId) return Effect.void;
-					return interns.claimEvent(`${event.channel}:${event.ts}`).pipe(
+					const id = `${event.channel}:${event.ts}`;
+					if (ignoredByRfc(event.text, slack.botUserId))
+						return Effect.logInfo(`message ${id} from ${event.user}: an RFC i aside or group ping, ignored`);
+					return interns.claimEvent(id).pipe(
 						Effect.flatMap((fresh) =>
 							fresh
 								? Effect.flatMap(eyes.read(event), (text) => route({ ...event, text, slackText: event.text ?? "" }))
-								: Effect.void,
+								: Effect.logInfo(`message ${id}: Slack delivered it again, already handled`),
 						),
-						Effect.catchCause((cause) => Effect.logError("handling a Slack message failed", cause)),
+						Effect.catchCause((cause) =>
+							Effect.logError(`handling message ${id} failed`, cause).pipe(
+								Effect.andThen(interns.noteEvent(id, `failed: ${Cause.pretty(cause).split("\n")[0]?.slice(0, 300)}`)),
+							),
+						),
 						Effect.forkDetach(),
 						Effect.asVoid,
 					);
