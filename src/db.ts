@@ -14,7 +14,7 @@ export const Intern = Schema.Struct({
 	sprite: Schema.String,
 	conversationId: Schema.Int,
 	/**
-	 * `on_leave` interns keep their desk and files while they wait for an event; HR wakes them with their own task.
+	 * `on_leave` interns wait for an event in the database, with no desk; HR claims them a fresh one at the wake.
 	 * Retired interns lost their Sprite to make room; their memory and Wall entry stay.
 	 */
 	status: Schema.Literals(["working", "fired", "retired", "on_leave"]),
@@ -37,9 +37,6 @@ export const Intern = Schema.Struct({
 	team: Schema.NullOr(Schema.Int),
 });
 export type Intern = typeof Intern.Type;
-
-/** Whether the intern still holds their desk: working, or on leave with their files kept for their return. */
-export const holdsDesk = (i: Intern) => i.status === "working" || i.status === "on_leave";
 
 /** Why and when HR wakes an intern on leave. `trigger` is JSON, so a later kind keeps its own fields. */
 export const Leave = Schema.Struct({
@@ -280,6 +277,8 @@ const Migrations = SqliteMigrator.layer({
 		"0010_leaves": Effect.gen(function* () {
 			const sql = yield* SqlClient.SqlClient;
 			// An intern on leave: the event they wait for, the task they left for themselves, and the state of that wait.
+			// This table is in front-desk.sqlite, which Litestream streams to R2, so a leave outlives a restart and a lost
+			// volume. The intern keeps no desk: the desk is free to take and to wipe, and the wake claims a fresh one.
 			yield* sql`CREATE TABLE leaves (
 				id INTEGER PRIMARY KEY,
 				intern INTEGER NOT NULL,

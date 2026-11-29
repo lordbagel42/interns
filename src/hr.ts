@@ -288,11 +288,11 @@ export class Hr extends Context.Service<
 								yield* Effect.promise(() =>
 									inOrder(
 										post(
-											`:hourglass_flowing_sand: ${p.name} is on leave until ${trigger.text} (${describeWait(trigger.at)}). HR wakes them then to: ${task.slice(0, 500)}`,
+											`:hourglass_flowing_sand: ${p.name} is on leave until ${trigger.text} (${describeWait(trigger.at)}). Their desk goes back to the pool meanwhile. HR wakes them then to: ${task.slice(0, 500)}`,
 										),
 									),
 								);
-								return `HR put you on leave until ${trigger.text}. Your desk and your files stay. Stop now: no more work this shift. HR wakes you then with: ${task}`;
+								return `HR put you on leave until ${trigger.text}. The leave is saved in HR's database, and your desk goes back to the pool: another hire may take it and wipe it, so put anything the wake needs in the task text. Stop now: no more work this shift. HR wakes you then with: ${task}`;
 							}),
 						),
 					recall: (question) => Effect.runPromise(memory.recall(question)),
@@ -491,7 +491,7 @@ export class Hr extends Context.Service<
 					live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
 				}
 				stints.delete(intern.number);
-				// On leave: the intern keeps their desk and files, and HR wakes them at the trigger.
+				// On leave: the intern leaves the desk, and HR wakes them at the trigger, at whatever desk is free then.
 				const leave = yield* Ref.get(leaveAsked);
 				if (leave) {
 					lingering.delete(intern.number);
@@ -509,23 +509,38 @@ export class Hr extends Context.Service<
 				const p = personaOf(intern);
 				const trigger = decodeTrigger(leave.trigger);
 				yield* interns.endLeave(leave.id, "woken");
-				yield* interns.update(intern.number, { status: "working" });
+				// The desk the intern left is gone, or belongs to someone else now and is wiped. The wake gets a free desk
+				// and a clean start; what the intern needs is in the leave row, which Litestream backs up with the database.
+				const desk = yield* claimDesk(
+					intern.number,
+					slack
+						.post(
+							intern.channel,
+							intern.threadTs,
+							`Every desk is taken, so ${p.name} waits for one to free up before the wake.`,
+						)
+						.pipe(Effect.ignore),
+				);
+				yield* office.resetDesk(desk.name, desk.golden);
+				yield* office.move(intern.conversationId, desk.name);
+				yield* interns.update(intern.number, { status: "working", sprite: desk.name });
+				const awake: Intern = { ...intern, sprite: desk.name, status: "working" };
 				yield* slack
 					.post(
 						intern.channel,
 						intern.threadTs,
-						`:hourglass_flowing_sand: ${p.name} is back from leave (${trigger.text}). Picking up: ${leave.task.slice(0, 400)}`,
+						`:hourglass_flowing_sand: ${p.name} is back from leave (${trigger.text}) at ${desk.name}. Picking up: ${leave.task.slice(0, 400)}`,
 					)
 					.pipe(Effect.ignore);
 				const input = [
 					`HR: your leave is over. The event you waited for happened: ${trigger.text}.`,
 					from ? `What came with it:\n${from}` : "",
 					`This is the task you left for yourself:\n${leave.task}`,
-					"Your files from before the leave are still on your computer. Do the task now, then call hand_in.",
+					`Your desk went back to the pool while you were away and may have been wiped, so anything you left in the files is gone. You have a clean computer now. Do the task now, then call hand_in.`,
 				]
 					.filter(Boolean)
 					.join("\n");
-				yield* withSeat(shift(intern, input)).pipe(
+				yield* withSeat(shift(awake, input)).pipe(
 					Effect.catchCause((cause) => Effect.logError(`waking ${badge(p)} failed`, cause)),
 					Effect.forkDetach,
 				);
