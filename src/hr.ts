@@ -74,7 +74,6 @@ const Triage = Schema.Struct({
 });
 
 /** The most interns one request can put on a task; they share one desk. */
-const MAX_TEAM = 3;
 
 const Invented = Schema.Struct({
 	name: Schema.String,
@@ -114,7 +113,7 @@ Reply with JSON only: {"reply": string}.`;
 const TRIAGE_PROMPT = `You screen Slack messages for "Intern HR", a bot that hires a throwaway AI intern (with its own Linux computer) to do a task.
 Decide whether the message is asking an intern to do something now. "intern come fix this", "hey intern, summarize this thread", "can an intern check why CI fails" are requests. Talking about interns ("our intern program", "I was an intern at Google", "the intern did great") is not.
 If it is a request, restate the task in one or two plain sentences, resolving words like "this" from the conversation when you can.
-Also decide how many interns they ask for: 1, unless the message asks for several to work together ("get 3 interns on this", "a team of interns", "two interns build this"). At most ${MAX_TEAM}.
+Also decide how many interns they ask for: 1, unless the message asks for several to work together ("get 3 interns on this", "a team of interns", "two interns build this"). Use the number they give, however large.
 Reply with JSON only: {"for_intern": boolean, "task": string, "team": number}. Use "" for task when for_intern is false.`;
 
 const instructions = (
@@ -204,7 +203,8 @@ const transcript = (lines: ReadonlyArray<ContextLine>) =>
 /** The end of a coordinator's assignment: how to run a team. */
 const coordinatorBrief = (asked: number) => `
 
-You are the coordinator of this task. The person asked for a team of about ${asked} interns. You can hire up to ${MAX_TEAM - 1} teammates with hire_teammate, one at a time. Each teammate works on your computer with you.
+You are the coordinator of this task. The person asked for a team of about ${asked} interns. Hire teammates with hire_teammate; its count hires several for the same kind of job at once. Each teammate works on your computer with you.
+- Use common sense about size: hire as many as the task really needs, which can be fewer than asked. More than 100 interns is discouraged; go past it only when the task truly needs it.
 - First, read the task and make a plan. Hire a teammate only for a part that can run at the same time as other work. Do small tasks yourself.
 - Put each part on team_tasks (add) before you hire someone for it, and tell the teammate its task ID in the job.
 - You all share ONE computer: the same files, services and ports. Give each teammate their own directory, git branch or port.
@@ -1052,44 +1052,51 @@ export class Hr extends Context.Service<
 			});
 
 			/** A coordinator's hire_teammate: a new intern at the coordinator's desk, working on `job`. */
-			const hireTeammate = (coordinator: Intern) => (job: string) =>
-				Effect.runPromise(
-					Effect.gen(function* () {
-						if (coordinator.team !== coordinator.number)
-							return "Only a team coordinator can hire teammates. Do the work yourself.";
-						const crew = yield* interns.onTeam(coordinator.number);
-						if (crew.length >= MAX_TEAM)
-							return `Your team is full (${MAX_TEAM} interns). Give the work to a teammate who is still working.`;
-						const team = teams.get(coordinator.number);
-						const lines = yield* slack.context(coordinator.channel, coordinator.threadTs);
-						const persona = yield* cast(job, lines);
-						const mate = yield* onboard(persona, {
-							sprite: coordinator.sprite,
-							channel: coordinator.channel,
-							threadTs: coordinator.threadTs,
-							requester: coordinator.requester,
-							team: coordinator.number,
-							supervisor: `${coordinator.name} (coordinator)`,
-						});
-						const everyone = [...crew, mate].map(personaOf);
-						const input = `${coordinator.name} (Intern #${coordinator.number}), the coordinator of this task, hired you to help with it.
+			const hireOne = (coordinator: Intern, job: string) =>
+				Effect.gen(function* () {
+					const crew = yield* interns.onTeam(coordinator.number);
+					const team = teams.get(coordinator.number);
+					const lines = yield* slack.context(coordinator.channel, coordinator.threadTs);
+					const persona = yield* cast(job, lines);
+					const mate = yield* onboard(persona, {
+						sprite: coordinator.sprite,
+						channel: coordinator.channel,
+						threadTs: coordinator.threadTs,
+						requester: coordinator.requester,
+						team: coordinator.number,
+						supervisor: `${coordinator.name} (coordinator)`,
+					});
+					const everyone = [...crew, mate].map(personaOf);
+					const input = `${coordinator.name} (Intern #${coordinator.number}), the coordinator of this task, hired you to help with it.
 
 Your part: ${job}
 
 ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with team_message if anything is unclear.`}${teammateBrief(everyone, personaOf(coordinator), persona)}`;
-						const fiber = yield* shift(mate, input).pipe(
-							Effect.catchCause((cause) => Effect.logError(`${badge(persona)}'s shift failed`, cause)),
-							Effect.forkDetach(),
-						);
-						team?.shifts.push(fiber);
-						return `You hired ${persona.name} (Intern #${persona.number}). They start now on: ${job}. They share your computer. Put their tasks on team_tasks and talk with team_message.`;
-					}).pipe(
-						Effect.catchCause((cause) =>
-							Effect.logError("hiring a teammate failed", cause).pipe(
-								Effect.as("HR could not hire a teammate just now. Do that part yourself."),
-							),
-						),
-					),
+					const fiber = yield* shift(mate, input).pipe(
+						Effect.catchCause((cause) => Effect.logError(`${badge(persona)}'s shift failed`, cause)),
+						Effect.forkDetach(),
+					);
+					team?.shifts.push(fiber);
+					return `${persona.name} (Intern #${persona.number})`;
+				}).pipe(
+					Effect.catchCause((cause) => Effect.logError("hiring a teammate failed", cause).pipe(Effect.as(undefined))),
+				);
+
+			/** A coordinator's hire_teammate: `count` new interns at the coordinator's desk, each working on `job`. */
+			const hireTeammate = (coordinator: Intern) => (job: string, count: number) =>
+				Effect.runPromise(
+					Effect.gen(function* () {
+						if (coordinator.team !== coordinator.number)
+							return "Only a team coordinator can hire teammates. Do the work yourself.";
+						const n = Math.max(1, Math.min(Math.round(count), 100));
+						const hired = (yield* Effect.all(
+							Array.from({ length: n }, () => hireOne(coordinator, job)),
+							{ concurrency: 10 },
+						)).filter((name) => name !== undefined);
+						if (hired.length === 0) return "HR could not hire a teammate just now. Do that part yourself.";
+						const failed = n - hired.length;
+						return `You hired ${hired.join(", ")}. They start now on: ${job}. They share your computer. Put their tasks on team_tasks and talk with team_message.${failed ? ` HR could not hire ${failed} more just now.` : ""}`;
+					}),
 				);
 
 			const rehire = Effect.fn("Hr.rehire")(function* (
@@ -1398,7 +1405,7 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 				}
 				const requester = yield* slack.userName(user);
 				const task = triage.task || text;
-				const size = Math.min(MAX_TEAM, Math.max(1, Math.round(triage.team ?? 1)));
+				const size = Math.max(1, Math.round(triage.team ?? 1));
 				const seated = yield* waitlist(event.channel, threadTs, user);
 				yield* withSeat(Effect.andThen(seated, hire(event, threadTs, requester, task, size))).pipe(
 					Effect.ensuring(seated),

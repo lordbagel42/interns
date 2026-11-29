@@ -93,7 +93,7 @@ export type Desk = {
 	/** The team's shared board; resolves to what the intern hears back. Solo interns get a note that they work alone. */
 	team(request: TeamRequest): Promise<string>;
 	/** A coordinator hires a teammate onto their desk; resolves to what the coordinator hears back. */
-	hireTeammate(job: string): Promise<string>;
+	hireTeammate(job: string, count: number): Promise<string>;
 };
 
 /** One thing an intern does on their team's board. */
@@ -537,18 +537,24 @@ export class Office extends Context.Service<
 			const hireTeammate = defineTool({
 				name: "hire_teammate",
 				description:
-					"Coordinators only: hire one more intern onto your team. They join your computer at once and work on the job you give them while you keep working. Hire someone only for a part that can run at the same time as other work.",
+					"Coordinators only: hire more interns onto your team. They join your computer at once and work on the job you give them while you keep working. Hire someone only for a part that can run at the same time as other work.",
 				parameters: obj({
 					job: str({
 						description:
 							"Their part of the task, in STE: what to do, where to work (directory, branch, port), the team_tasks ID, and what to hand back.",
 					}),
+					count: opt(
+						int({
+							description:
+								"How many interns to hire for this same job, each in their own directory or with their own share of it. Default 1, at most 100 per call.",
+						}),
+					),
 				}),
 				execute: async (args, api) => {
 					const text =
 						(await desks
 							.get(api.conversationId)
-							?.hireTeammate(args.job)
+							?.hireTeammate(args.job, args.count ?? 1)
 							.catch(() => undefined)) ?? "HR could not hire a teammate just now. Do that part yourself.";
 					return { output: [{ type: "text", text }] };
 				},
