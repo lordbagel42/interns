@@ -473,39 +473,40 @@ export class Slack extends Context.Service<
 					),
 				userName,
 				userHandle,
+				// Uploaded unshared, then posted by the intern: a file's own share message can't take a persona.
 				upload: (channel, threadTs, filename, data, comment, persona) =>
-					!/\.(png|jpe?g|gif|webp)$/i.test(filename)
-						? call("files.uploadV2", () =>
-								web.filesUploadV2({
-									channel_id: channel,
+					call("files.uploadV2", () => web.filesUploadV2({ file: Buffer.from(data), filename })).pipe(
+						Effect.map(
+							(r) => (r.files as Array<{ files?: Array<{ id?: string; permalink?: string }> }>)[0]?.files?.[0],
+						),
+						Effect.flatMap((file) =>
+							call("chat.postMessage", () =>
+								web.chat.postMessage({
+									channel,
 									thread_ts: threadTs,
-									file: Buffer.from(data),
-									filename,
-									// Not the badge: Slack links its "#4821" to a channel.
-									initial_comment: `${persona.name}: ${comment}`,
+									...(/\.(png|jpe?g|gif|webp)$/i.test(filename)
+										? {
+												text: comment,
+												blocks: [
+													{ type: "section", text: { type: "mrkdwn", text: comment } },
+													{
+														type: "image",
+														slack_file: { id: file?.id ?? "" },
+														alt_text: comment.slice(0, 1900) || filename,
+													},
+												],
+											}
+										: // A link to the file attaches it to this message.
+											{ text: `${comment}\n<${file?.permalink ?? ""}|${filename}>` }),
+									...as(persona),
 								}),
-							).pipe(Effect.asVoid)
-						: call("files.uploadV2", () => web.filesUploadV2({ file: Buffer.from(data), filename })).pipe(
-								Effect.map((r) => (r.files as Array<{ files?: Array<{ id?: string }> }>)[0]?.files?.[0]?.id ?? ""),
-								Effect.flatMap((id) =>
-									call("chat.postMessage", () =>
-										web.chat.postMessage({
-											channel,
-											thread_ts: threadTs,
-											text: comment,
-											blocks: [
-												{ type: "section", text: { type: "mrkdwn", text: comment } },
-												{ type: "image", slack_file: { id }, alt_text: comment.slice(0, 1900) || filename },
-											],
-											...as(persona),
-										}),
-									).pipe(
-										// The image block can refer to the file before Slack has finished processing it.
-										Effect.retry({ times: 5, schedule: Schedule.spaced("1500 millis") }),
-									),
-								),
-								Effect.asVoid,
+							).pipe(
+								// The image block can refer to the file before Slack has finished processing it.
+								Effect.retry({ times: 5, schedule: Schedule.spaced("1500 millis") }),
 							),
+						),
+						Effect.asVoid,
+					),
 				permalink: (channel, ts) =>
 					call("chat.getPermalink", () => web.chat.getPermalink({ channel, message_ts: ts })).pipe(
 						Effect.map((r) => r.permalink),
