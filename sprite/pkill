@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# pkill that never signals itself or the shells that ran it. With -f, the real pkill matches every process whose command
+# line holds the pattern, including the shell running the intern's command (bash -c "...; pkill -f server.py; ..."),
+# which kills that command with exit 143. This finds the processes with pgrep and skips its own ancestors.
+set -uo pipefail
+
+signal=TERM echo=0 args=()
+while (($#)); do
+	case "$1" in
+	--signal) signal="$2" && shift ;;
+	--signal=*) signal="${1#--signal=}" ;;
+	-e | --echo) echo=1 ;;
+	# A signal: -9, -KILL, -SIGTERM, -RTMIN+1. Single capitals such as -U are pgrep options.
+	-[0-9]* | -SIG* | -[A-Z][A-Z]*) signal="${1#-}" ;;
+	*) args+=("$1") ;;
+	esac
+	shift
+done
+
+ancestors=" "
+pid=$$
+while [ "$pid" -gt 1 ] 2>/dev/null; do
+	ancestors+="$pid "
+	pid=$(awk '{print $4}' "/proc/$pid/stat" 2>/dev/null) || break
+done
+
+pids=$(pgrep "${args[@]}")
+status=$?
+((status > 1)) && exit "$status"
+
+killed=1
+for p in $pids; do
+	[[ $ancestors == *" $p "* ]] && continue
+	name=$(cat "/proc/$p/comm" 2>/dev/null)
+	if kill -s "$signal" "$p" 2>/dev/null; then
+		killed=0
+		((echo)) && echo "${name:-process} killed (pid $p)"
+	fi
+done
+exit "$killed"
