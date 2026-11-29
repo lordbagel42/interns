@@ -1,6 +1,13 @@
 import { mkdirSync } from "node:fs";
 import { Config, Context, Effect, Layer, Option, type Redacted } from "effect";
 
+/**
+ * Who may hire or rehire an intern when HIRE_USERS is not set: raygen, niko and Parker Rupe.
+ * raygen's ID is the raygen ID that MAINTAINER in hr.ts also uses.
+ * TODO: niko and Parker Rupe need their Slack user IDs. Find them with the Slack members API, then add them here.
+ */
+const HIRE_USERS_DEFAULT = "U08R4KDL6UF";
+
 /** Everything the front desk reads from its environment. */
 export class AppConfig extends Context.Service<
 	AppConfig,
@@ -24,6 +31,8 @@ export class AppConfig extends Context.Service<
 		readonly feedbackUrl: Option.Option<Redacted.Redacted>;
 		/** Extra Slack user IDs, besides raygen, allowed to file a BUGREPORT in an intern's thread. */
 		readonly bugreportUsers: ReadonlyArray<string>;
+		/** Extra Slack user IDs, besides raygen, allowed to hire or rehire an intern. Empty means anyone can hire. */
+		readonly hireUsers: ReadonlyArray<string>;
 		/** Honcho, where HR remembers people and past internships; memory is off without a key. */
 		readonly honcho: Option.Option<{
 			readonly key: Redacted.Redacted;
@@ -53,6 +62,16 @@ export const AppConfigLive = Layer.effect(
 			// Matches the Sprites Free plan's 3 Sprites, so working interns alone never fill every desk.
 			maxInterns: yield* Config.Int("MAX_INTERNS").pipe(Config.withDefault(3)),
 			feedbackUrl: yield* Config.option(Config.Redacted("INTERN_FEEDBACK_URL")),
+			hireUsers: yield* Config.String("HIRE_USERS").pipe(
+				// raygen, niko and Parker Rupe, when HIRE_USERS says nothing else. See HIRE_USERS_DEFAULT.
+				Config.withDefault(HIRE_USERS_DEFAULT),
+				Config.map((ids) =>
+					ids
+						.split(",")
+						.map((id) => id.trim())
+						.filter((id) => id !== ""),
+				),
+			),
 			bugreportUsers: yield* Config.String("BUGREPORT_USERS").pipe(
 				Config.withDefault(""),
 				Config.map((ids) =>
