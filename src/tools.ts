@@ -437,7 +437,7 @@ export const internTools = (office: {
 	const hireTeammate = defineTool({
 		name: "hire_teammate",
 		description:
-			"Coordinators only: hire more interns onto your team. They join your computer at once and work on the job you give them while you keep working. Hire someone only for a part that can run at the same time as other work.",
+			"Hire more interns onto your team. They join your computer at once and work on the job you give them while you keep working. Use it whenever the work splits into parts that can run at the same time, such as several requests at once; do small, quick parts yourself.",
 		parameters: obj({
 			job: str({
 				description:

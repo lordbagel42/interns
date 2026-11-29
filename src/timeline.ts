@@ -200,3 +200,9 @@ export const statsOf = (steps: ReadonlyArray<Step>) => {
 		.filter(Boolean)
 		.join("\n");
 };
+
+/** Whether a message reached the intern after their latest hand_in, at or after `since`: a turn nobody waited for. */
+export const steeredSince = (since: number) => (steps: ReadonlyArray<Step>) => {
+	const last = steps.findLastIndex((s) => s.kind === "tool" && s.name === "hand_in");
+	return last >= 0 && steps.slice(last + 1).some((s) => s.kind === "input" && s.at >= since);
+};

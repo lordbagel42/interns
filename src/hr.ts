@@ -31,6 +31,7 @@ import { makeQuickReply } from "./quick-reply.ts";
 import { onShiftClock, SHIFT, SHIFT_MS } from "./shift-clock.ts";
 import { ignoredByRfc, isStop, type MessageEvent, Slack } from "./slack.ts";
 import { type BoardView, isTeammate, makeTeams } from "./team.ts";
+import { steeredSince } from "./timeline.ts";
 import { makeWaitlist } from "./waitlist.ts";
 
 /** HR's answer when someone who is not an HR admin asks HR itself to delete, edit, read or change something. */
@@ -126,7 +127,7 @@ export class Hr extends Context.Service<
 
 			const fire = yield* makeFiring({ laidOff, roster, exitInterview });
 			// Hiring starts shifts and shifts hire teammates, so hiring reaches shift (defined below) at call time.
-			const { hire, rehire, hireTeammate, findFormer } = yield* makeHiring({
+			const { hire, rehire, hireTeammate, teammateFor, findFormer } = yield* makeHiring({
 				watchUrl,
 				nextNumber,
 				cast,
@@ -138,7 +139,6 @@ export class Hr extends Context.Service<
 				shift: (intern, input) => shift(intern, input),
 			});
 
-			/** One stint: run the task, then fire. Holds a seat for its whole length. */
 			/** One stint: run the task, then fire. Without `input`, rejoins a stint a front-desk restart interrupted. */
 			const shift = Effect.fn("Hr.shift")(function* (intern: Intern, input: string | undefined) {
 				const p = personaOf(intern);
@@ -410,10 +410,7 @@ export class Hr extends Context.Service<
 				// turn out with the desk still open, instead of leaving the intern working with no one listening.
 				const steeredAfterHandIn = (since: number) =>
 					office.timeline(intern.conversationId).pipe(
-						Effect.map((steps) => {
-							const last = steps.findLastIndex((s) => s.kind === "tool" && s.name === "hand_in");
-							return last >= 0 && steps.slice(last + 1).some((s) => s.kind === "input" && s.at >= since);
-						}),
+						Effect.map(steeredSince(since)),
 						Effect.orElseSucceed(() => false),
 					);
 				// A rehired intern who handed in sticks around for a while: a reply in the thread puts them back to work.
@@ -686,6 +683,11 @@ export class Hr extends Context.Service<
 							);
 							yield* slack.react(event.channel, event.ts, "eyes");
 							return yield* decide(`reply passed to ${targets.map((i) => i.name).join(", ")}`);
+						}
+						// "Another intern for this" joins the lead's team at their desk; a separate hire is the fallback.
+						if (canHire(user, maintainer, hireUsers) && (yield* teammateFor(lead, who, text))) {
+							yield* slack.react(event.channel, event.ts, "eyes");
+							return yield* decide(`new request: a teammate for ${badge(personaOf(lead))}`);
 						}
 						newRequest = true;
 					}

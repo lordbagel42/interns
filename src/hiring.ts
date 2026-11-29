@@ -74,8 +74,9 @@ export const makeHiring = (hr: {
 		const teams = new Map<number, { brief: string; shifts: Array<Fiber.Fiber<unknown, unknown>> }>();
 
 		/**
-		 * Hires one intern for a task. When the request asks for several (`size` > 1), that intern is a coordinator, who
-		 * hires teammates onto the same desk and seat with hire_teammate. The hire ends when the whole team is done.
+		 * Hires one intern for a task. Every hired intern leads their own team: they can hire teammates onto the same desk
+		 * and seat with hire_teammate, and a request for several (`size` > 1) tells them to. The hire ends when the whole
+		 * team is done.
 		 */
 		const hire = Effect.fn("Hr.hire")(function* (
 			event: MessageEvent,
@@ -127,13 +128,12 @@ export const makeHiring = (hr: {
 				`${desk.name} and a persona for #${number} ready in ${((Date.now() - started) / 1000).toFixed(1)}s`,
 			);
 			yield* doing(`Opening ${persona.name}'s mailbox and starting their computer…`);
-			const coordinator = size > 1;
 			const intern = yield* onboard(persona, {
 				sprite: desk.name,
 				channel: event.channel,
 				threadTs,
 				requester,
-				team: coordinator ? persona.number : null,
+				team: persona.number,
 				supervisor: requester,
 				// The "badge printing" message turns into the printed badge.
 				...(welcomeTs ? { printAt: welcomeTs } : {}),
@@ -146,16 +146,20 @@ export const makeHiring = (hr: {
 				event.text ?? "",
 			);
 			const brief = `${assignment(requester, event.text ?? "", task, lines)}${remembered}`;
-			if (!coordinator) return yield* shift(intern, brief);
+			yield* lead(intern, brief, size > 1 ? `${brief}${coordinatorBrief(size)}` : brief);
+		});
+
+		/** A team lead's shift: `brief` is what their teammates get, `input` what they get; the seat waits for the team. */
+		const lead = (intern: Intern, brief: string, input: string) => {
 			const team = { brief, shifts: [] as Array<Fiber.Fiber<unknown, unknown>> };
 			teams.set(intern.number, team);
-			yield* shift(intern, `${brief}${coordinatorBrief(size)}`).pipe(
+			return shift(intern, input).pipe(
 				// Teammates outlast a coordinator who hands in early; the seat stays taken until the last one is done.
 				Effect.andThen(Effect.suspend(() => Fiber.joinAll(team.shifts))),
 				Effect.ignore,
 				Effect.ensuring(Effect.sync(() => teams.delete(intern.number))),
 			);
-		});
+		};
 
 		/** A coordinator's hire_teammate: a new intern at the coordinator's desk, working on `job`. */
 		/** Hands out a coordinator's former teammates one at a time, so parallel hires never bring back the same one. */
@@ -236,22 +240,41 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 				Effect.catchCause((cause) => Effect.logError("hiring a teammate failed", cause).pipe(Effect.as(undefined))),
 			);
 
-		/** A coordinator's hire_teammate: `count` new interns at the coordinator's desk, each working on `job`. */
-		const hireTeammate = (coordinator: Intern) => (job: string, count: number) =>
-			Effect.runPromise(
-				Effect.gen(function* () {
-					if (coordinator.team !== coordinator.number)
-						return "Only a team coordinator can hire teammates. Do the work yourself.";
-					const n = Math.max(1, Math.min(Math.round(count), 100));
-					const hired = (yield* Effect.all(
-						Array.from({ length: n }, () => hireOne(coordinator, job)),
-						{ concurrency: 10 },
-					)).filter((name) => name !== undefined);
-					if (hired.length === 0) return "HR could not hire a teammate just now. Do that part yourself.";
-					const failed = n - hired.length;
-					return `You hired ${hired.join(", ")}. They start now on: ${job}. They share your computer. Put their tasks on team_tasks and talk with team_message.${failed ? ` HR could not hire ${failed} more just now.` : ""}`;
-				}),
-			);
+		/** `count` new interns at the desk, each working on `job`, on the team the intern leads or is on. */
+		const addTeammates = (intern: Intern, job: string, count: number) =>
+			Effect.gen(function* () {
+				const coordinator =
+					intern.team === null || intern.team === intern.number
+						? intern
+						: Option.getOrUndefined(yield* interns.byNumber(intern.team));
+				if (!coordinator) return "HR could not find your team's coordinator. Do that part yourself.";
+				// An intern hired before every hire led a team becomes their own team's lead on their first hire.
+				if (coordinator.team === null) yield* interns.update(coordinator.number, { team: coordinator.number });
+				const n = Math.max(1, Math.min(Math.round(count), 100));
+				const hired = (yield* Effect.all(
+					Array.from({ length: n }, () => hireOne(coordinator, job)),
+					{ concurrency: 10 },
+				)).filter((name) => name !== undefined);
+				if (hired.length === 0) return "HR could not hire a teammate just now. Do that part yourself.";
+				const failed = n - hired.length;
+				return `You hired ${hired.join(", ")}. They start now on: ${job}. They share your computer. Put their tasks on team_tasks and talk with team_message.${failed ? ` HR could not hire ${failed} more just now.` : ""}`;
+			});
+
+		/** The hire_teammate tool. */
+		const hireTeammate = (intern: Intern) => (job: string, count: number) =>
+			Effect.runPromise(addTeammates(intern, job, count));
+
+		/** Someone in a working intern's thread asked for another intern: one joins the lead's team; false if none could. */
+		const teammateFor = (lead: Intern, who: string, text: string) =>
+			Effect.gen(function* () {
+				const hired = yield* addTeammates(lead, `${who} asked in the thread for another intern: "${text}"`, 1);
+				if (!hired.startsWith("You hired")) return false;
+				yield* office.steer(
+					lead.conversationId,
+					`[HR] ${who} asked for another intern, so HR hired one onto your team for it. ${hired}`,
+				);
+				return true;
+			});
 
 		const rehire = Effect.fn("Hr.rehire")(function* (
 			former: Intern,
@@ -285,8 +308,10 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 			}
 			// Hired under older instructions, they would not know about tools added since.
 			yield* office.brief(former.conversationId, yield* mailroom.instructions(p)).pipe(Effect.ignore);
+			// A rehired intern leads their own team, even one who was on someone else's before.
 			const intern: Intern = {
 				...former,
+				team: former.number,
 				sprite,
 				status: "working",
 				channel: event.channel,
@@ -299,6 +324,7 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 				channel: event.channel,
 				threadTs,
 				requester,
+				team: former.number,
 				rehires: former.rehires + 1,
 			});
 			// Their old badge stopped working when they were fired; HR reissues it once they have a desk.
@@ -334,7 +360,7 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 				yield* slack.userHandle(event.user ?? ""),
 				request || "whatever they ask in the thread",
 			);
-			yield* shift({ ...intern, rehires: former.rehires + 1 }, `${input}${remembered}`);
+			yield* lead({ ...intern, rehires: former.rehires + 1 }, input, `${input}${remembered}`);
 		});
 
 		/** Who "rehire <who>" (a name or a number) means, or why it is nobody HR can rehire: a line for the thread and the log. */
@@ -358,5 +384,5 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 				return { former };
 			});
 
-		return { hire, rehire, hireTeammate, findFormer };
+		return { hire, rehire, hireTeammate, teammateFor, findFormer };
 	});
