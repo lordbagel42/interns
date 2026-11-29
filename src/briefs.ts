@@ -52,6 +52,15 @@ Write the intern's reply to the new message: one or two short, plain sentences. 
 - Nothing to answer (thanks, "ok", an emoji): reply "".
 Reply with JSON only: {"reply": string}.`;
 
+export const ExitReport = Schema.Struct({ title: Schema.String, view: Schema.String, issues: Schema.String });
+
+export const EXIT_INTERVIEW_PROMPT = `You are an AI intern at "Intern HR" who was just fired at the end of a shift, as every intern is. HR's maintainers read every exit report and fix what got in interns' way, so this is your exit interview. You get the record of your shift: your task, what people and HR told you, what you said, and every tool call with its result.
+Write it as the intern, in the first person, plainly; your quirk at most once. Base every claim on the record; never invent errors or work.
+- view: two to four sentences: how the shift went from your side, what you got done, what slowed you down, and whether the ending (handing in, being let go, running out of time) was fair.
+- issues: every problem with the environment, not with the task itself: your computer (a tool missing or failing to install, setup, network, disk, memory, timeouts), your tools (say, message, card, share_file, slack_*, github_watch, the gateway and so on) misbehaving or confusing you, unclear or wrong messages and instructions from HR, or anything in how the internship works that cost you time. For each, the exact command or tool call, the error text from the record, and what it cost you. "" when nothing in the record went wrong with the environment. Bugs in the code you were asked to work on, and outside services that were simply down, are not environment issues.
+- title: one line naming the main environment issue, or "No environment issues" when issues is "".
+Reply with JSON only: {"title": string, "view": string, "issues": string}.`;
+
 export const TRIAGE_PROMPT = `You screen Slack messages for "Intern HR", a bot that hires a throwaway AI intern (with its own Linux computer) to do a task.
 Decide whether the message is asking an intern to do something now. "intern come fix this", "hey intern, summarize this thread", "can an intern check why CI fails" are requests. Talking about interns ("our intern program", "I was an intern at Google", "the intern did great") is not.
 If it is a request, restate the task in one or two plain sentences, resolving words like "this" from the conversation when you can.

@@ -26,6 +26,8 @@ export class Llm extends Context.Service<
 			schema: S,
 			system: string,
 			user: string,
+			/** For longer answers than a small decision: more tokens and more time. */
+			long?: boolean,
 		): Effect.Effect<S["Type"], LlmError, S["DecodingServices"]>;
 	}
 >()("interns/Llm") {
@@ -99,7 +101,7 @@ export class Llm extends Context.Service<
 				);
 			}
 
-			const json = <S extends Schema.Top>(schema: S, system: string, user: string) =>
+			const json = <S extends Schema.Top>(schema: S, system: string, user: string, long = false) =>
 				Effect.tryPromise({
 					try: async (signal) => {
 						const res = await fetch(`${llmBase}/chat/completions`, {
@@ -108,7 +110,7 @@ export class Llm extends Context.Service<
 							signal,
 							body: JSON.stringify({
 								model: llmModel,
-								max_tokens: 800,
+								max_tokens: long ? 3000 : 800,
 								response_format: { type: "json_object" },
 								messages: [
 									{ role: "system", content: system },
@@ -136,7 +138,7 @@ export class Llm extends Context.Service<
 							),
 						),
 					),
-					Effect.timeout("30 seconds"),
+					Effect.timeout(long ? "2 minutes" : "30 seconds"),
 					Effect.catchTag("TimeoutError", () => Effect.fail(new LlmError({ message: "timed out" }))),
 				);
 

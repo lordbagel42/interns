@@ -1,44 +1,51 @@
 import { randomUUID } from "node:crypto";
 import { Effect, Option, Redacted } from "effect";
+import { EXIT_INTERVIEW_PROMPT, ExitReport, STINT_START } from "./briefs.ts";
 import { AppConfig } from "./config.ts";
 import { type Intern, personaOf } from "./db.ts";
+import { Llm } from "./llm.ts";
 import { type Issue, Office } from "./office.ts";
 import { badge } from "./persona.ts";
 import { Slack } from "./slack.ts";
+import { describeStep, statsOf } from "./timeline.ts";
 
 /** Bug reports for the maintainers; `stints` says when each working intern's current stint began. */
 export const makeReporter = (watchUrl: (intern: Intern) => string, stints: ReadonlyMap<number, number>) =>
 	Effect.gen(function* () {
-		const { feedbackUrl } = yield* AppConfig;
+		const { feedbackUrl, exitReportUrl } = yield* AppConfig;
+		const llm = yield* Llm;
 		const office = yield* Office;
 		const slack = yield* Slack;
 
 		/**
 		 * Sends a bug report about an intern's shift with its Sprite's health to the maintainers: the intern's own, or
-		 * raygen's BUGREPORT, whose `instructions` are raygen's words for the maintainers.
+		 * raygen's BUGREPORT, whose `instructions` are raygen's words for the maintainers. A fired intern's exit report goes
+		 * to its own webhook, without diagnostics: the desk may already belong to the next intern.
 		 */
 		const report = (
 			about: Intern | { readonly channel: string; readonly threadTs: string },
 			issue: Issue,
-			source: "intern" | "bugreport",
+			source: "intern" | "bugreport" | "exit",
 			instructions?: string,
 		) =>
 			Effect.gen(function* () {
-				if (Option.isNone(feedbackUrl)) return undefined;
-				const id = `intern-bug-${randomUUID().slice(0, 8)}`;
+				const url = source === "exit" ? exitReportUrl : feedbackUrl;
+				if (Option.isNone(url)) return undefined;
+				const id = `intern-${source === "exit" ? "exit" : "bug"}-${randomUUID().slice(0, 8)}`;
 				const intern = "number" in about ? about : undefined;
-				const diagnostics = intern
-					? yield* office.diagnose(intern.sprite).pipe(
-							Effect.timeout("20 seconds"),
-							Effect.orElseSucceed(() => "(the Sprite did not answer)"),
-						)
-					: undefined;
+				const diagnostics =
+					intern && source !== "exit"
+						? yield* office.diagnose(intern.sprite).pipe(
+								Effect.timeout("20 seconds"),
+								Effect.orElseSucceed(() => "(the Sprite did not answer)"),
+							)
+						: undefined;
 				const body = {
 					id,
 					source,
 					instructions,
 					title: issue.title.slice(0, 200),
-					details: issue.details.slice(-8000),
+					details: issue.details.slice(-12_000),
 					slackThread: yield* slack.permalink(about.channel, about.threadTs),
 					...(intern && {
 						intern: badge(personaOf(intern)),
@@ -54,7 +61,7 @@ export const makeReporter = (watchUrl: (intern: Intern) => string, stints: Reado
 					}),
 				};
 				yield* Effect.tryPromise(async (signal) => {
-					const res = await fetch(Redacted.value(feedbackUrl.value), {
+					const res = await fetch(Redacted.value(url.value), {
 						method: "POST",
 						headers: { "content-type": "application/json", "idempotency-key": id },
 						body: JSON.stringify(body),
@@ -69,5 +76,42 @@ export const makeReporter = (watchUrl: (intern: Intern) => string, stints: Reado
 				Effect.orElseSucceed(() => undefined),
 			);
 
-		return report;
+		/**
+		 * A fired intern's exit report: how the shift went from their side and what in the environment got in their way,
+		 * written in their voice from the record of the shift, for the maintainers to fix.
+		 */
+		const exitInterview = (intern: Intern, ending: string) =>
+			Effect.gen(function* () {
+				if (Option.isNone(exitReportUrl)) return;
+				const steps = yield* office.timeline(intern.conversationId);
+				const shift = steps.slice(
+					Math.max(
+						0,
+						steps.findLastIndex((s) => s.kind === "input" && STINT_START.test(s.text)),
+					),
+				);
+				const record = shift
+					.filter((s) => s.kind !== "thinking")
+					.map(describeStep)
+					.join("\n");
+				const exit = yield* llm.json(
+					ExitReport,
+					EXIT_INTERVIEW_PROMPT,
+					`You are ${intern.name}, Intern #${intern.number}. Your quirk: you ${intern.quirk}.\n\nHow the shift ended: ${ending}\n\nYour stats:\n${statsOf(shift)}\n\nThe record of your shift, oldest first:\n${record.slice(-60_000)}`,
+					true,
+				);
+				yield* report(
+					{ ...intern, status: "fired" },
+					{
+						title: `Exit report from ${badge(personaOf(intern))}: ${exit.title}`,
+						details: `My view:\n${exit.view}\n\nEnvironment issues:\n${exit.issues.trim() || "none"}`,
+					},
+					"exit",
+				);
+			}).pipe(
+				Effect.tapCause((cause) => Effect.logError("an exit interview failed", cause)),
+				Effect.ignore,
+			);
+
+		return { report, exitInterview };
 	});

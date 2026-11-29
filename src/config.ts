@@ -37,6 +37,8 @@ export class AppConfig extends Context.Service<
 		readonly maxInterns: number;
 		/** Amp webhook that interns' bug reports go to; reports are refused without it. */
 		readonly feedbackUrl: Option.Option<Redacted.Redacted>;
+		/** Amp webhook that fired interns' exit reports go to; no exit interviews without it. */
+		readonly exitReportUrl: Option.Option<Redacted.Redacted>;
 		/** Where HR reads GitHub events for interns' subscriptions; a gateway base URL works here too. */
 		readonly githubApiBase: string;
 		/** Read-only GitHub token for those subscriptions; watching is off without one. */
@@ -81,6 +83,7 @@ export const AppConfigLive = Layer.effect(
 			// Matches the Sprites Free plan's 3 Sprites, so working interns alone never fill every desk.
 			maxInterns: yield* Config.Int("MAX_INTERNS").pipe(Config.withDefault(3)),
 			feedbackUrl: yield* Config.option(Config.Redacted("INTERN_FEEDBACK_URL")),
+			exitReportUrl: yield* Config.option(Config.Redacted("INTERN_EXIT_REPORT_URL")),
 			githubApiBase: yield* Config.String("GITHUB_API_BASE").pipe(Config.withDefault("https://api.github.com")),
 			githubToken: yield* Config.option(Config.Redacted("GITHUB_TOKEN")),
 			hireUsers: yield* Config.String("HIRE_USERS").pipe(

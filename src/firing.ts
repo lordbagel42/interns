@@ -11,13 +11,15 @@ export const makeFiring = (hr: {
 	/** Working interns someone let go early, with why for the pink slip. */
 	readonly laidOff: Map<number, string>;
 	readonly roster: (mate: Intern, line: string) => Effect.Effect<void>;
+	/** Gets the fired intern's exit report to the maintainers; `ending` says how the shift ended. */
+	readonly exitInterview: (intern: Intern, ending: string) => Effect.Effect<void>;
 }) =>
 	Effect.gen(function* () {
 		const interns = yield* Interns;
 		const memory = yield* Memory;
 		const office = yield* Office;
 		const slack = yield* Slack;
-		const { laidOff, roster } = hr;
+		const { laidOff, roster, exitInterview } = hr;
 
 		/** Posts the result, the firing, the last words, and freezes the Sprite. */
 		const fire = Effect.fn("Hr.fire")(function* (
@@ -73,6 +75,14 @@ export const makeFiring = (hr: {
 				lastWords,
 				jobTitle: work?.jobTitle ?? intern.jobTitle ?? "Did something, probably",
 			});
+			const ending = layoff
+				? `HR let you go ${letGoBecause}.`
+				: work
+					? `You handed in (mood: ${mood}).`
+					: `You never handed in; the run ended ${outcome.ok ? "without a hand-in" : `with: ${outcome.reason}`}.`;
+			yield* exitInterview(intern, `${ending} Your result in the thread: ${result.slice(0, 1500)}`).pipe(
+				Effect.forkDetach(),
+			);
 			yield* Effect.logInfo(`fired ${badge(p)} after ${((now - stintStart) / 1000).toFixed(1)}s (${mood})`);
 		});
 

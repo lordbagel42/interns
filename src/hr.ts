@@ -118,7 +118,7 @@ export class Hr extends Context.Service<
 			const { claimDesk, furnish } = yield* makeDesks;
 			const { board, teamwork, roster } = yield* makeTeams;
 			const { elsewhere, remember, unsend, postElsewhere } = yield* makeElsewhere;
-			const report = yield* makeReporter(watchUrl, stints);
+			const { report, exitInterview } = yield* makeReporter(watchUrl, stints);
 			const { nextNumber, cast, onboard, onboardingFailed } = yield* makeOnboarding(watchUrl);
 			const { waitlist, letGo } = yield* makeWaitlist({ onShift, lingering, stints, dismiss });
 			const quickReply = yield* makeQuickReply;
@@ -126,7 +126,7 @@ export class Hr extends Context.Service<
 			const { consult } = engineers;
 			const eyes = yield* makeEyes;
 
-			const fire = yield* makeFiring({ laidOff, roster });
+			const fire = yield* makeFiring({ laidOff, roster, exitInterview });
 			// Hiring starts shifts and shifts hire teammates, so hiring reaches shift (defined below) at call time.
 			const { hire, rehire, hireTeammate } = yield* makeHiring({
 				watchUrl,
