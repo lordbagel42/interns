@@ -3,6 +3,7 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import { createModels, createProvider, type Models } from "@earendil-works/pi-ai/models";
 import { Context, Effect, Layer, Option, Redacted, Schema } from "effect";
 import { AppConfig } from "./config.ts";
+import { traced } from "./telemetry.ts";
 
 export const PROVIDER = "nexus";
 /** Claude, through a Claude Code token, for senior engineers; registered only when CLAUDE_CODE_OAUTH_TOKEN is set. */
@@ -102,47 +103,51 @@ export class Llm extends Context.Service<
 			}
 
 			const json = <S extends Schema.Top>(schema: S, system: string, user: string, long = false) =>
-				Effect.tryPromise({
-					try: async (signal) => {
-						const res = await fetch(`${llmBase}/chat/completions`, {
-							method: "POST",
-							headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-							signal,
-							body: JSON.stringify({
-								model: llmModel,
-								// Nexus may route to a reasoning model, whose thinking counts against this limit too.
-								max_tokens: long ? 16_384 : 800,
-								response_format: { type: "json_object" },
-								messages: [
-									{ role: "system", content: system },
-									{ role: "user", content: user },
-								],
-							}),
-						});
-						if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
-						const body = (await res.json()) as {
-							choices?: { message?: { content?: string }; finish_reason?: string }[];
-						};
-						const text = body.choices?.[0]?.message?.content ?? "";
-						if (body.choices?.[0]?.finish_reason === "length")
-							throw new Error(`the answer hit max_tokens after ${text.length} characters`);
-						// Some models wrap JSON in a code fence despite response_format.
-						return JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, "")) as unknown;
-					},
-					catch: (e) => new LlmError({ message: String(e) }),
-				}).pipe(
-					Effect.flatMap((value) =>
-						Schema.decodeUnknownEffect(schema)(value).pipe(
-							Effect.mapError(
-								(e) =>
-									new LlmError({
-										message: `bad JSON from model: ${e.message}`,
-									}),
+				traced(
+					"llm.chat",
+					{ "llm.provider": PROVIDER, "llm.model": llmModel, "llm.request.long": long },
+					Effect.tryPromise({
+						try: async (signal) => {
+							const res = await fetch(`${llmBase}/chat/completions`, {
+								method: "POST",
+								headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+								signal,
+								body: JSON.stringify({
+									model: llmModel,
+									// Nexus may route to a reasoning model, whose thinking counts against this limit too.
+									max_tokens: long ? 16_384 : 800,
+									response_format: { type: "json_object" },
+									messages: [
+										{ role: "system", content: system },
+										{ role: "user", content: user },
+									],
+								}),
+							});
+							if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+							const body = (await res.json()) as {
+								choices?: { message?: { content?: string }; finish_reason?: string }[];
+							};
+							const text = body.choices?.[0]?.message?.content ?? "";
+							if (body.choices?.[0]?.finish_reason === "length")
+								throw new Error(`the answer hit max_tokens after ${text.length} characters`);
+							// Some models wrap JSON in a code fence despite response_format.
+							return JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, "")) as unknown;
+						},
+						catch: (e) => new LlmError({ message: String(e) }),
+					}).pipe(
+						Effect.flatMap((value) =>
+							Schema.decodeUnknownEffect(schema)(value).pipe(
+								Effect.mapError(
+									(e) =>
+										new LlmError({
+											message: `bad JSON from model: ${e.message}`,
+										}),
+								),
 							),
 						),
+						Effect.timeout(long ? "2 minutes" : "30 seconds"),
+						Effect.catchTag("TimeoutError", () => Effect.fail(new LlmError({ message: "timed out" }))),
 					),
-					Effect.timeout(long ? "2 minutes" : "30 seconds"),
-					Effect.catchTag("TimeoutError", () => Effect.fail(new LlmError({ message: "timed out" }))),
 				);
 
 			return Llm.of({ models, modelId: llmModel, json });

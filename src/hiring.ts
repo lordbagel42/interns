@@ -7,6 +7,7 @@ import { Office } from "./office.ts";
 import { badge, badgeCard, onboarding, type Persona, welcomeBack } from "./persona.ts";
 import { watchLink } from "./progress.ts";
 import { type ContextLine, type MessageEvent, Slack } from "./slack.ts";
+import { count } from "./telemetry.ts";
 
 /** Hiring: a new intern or team for a request, a rehire, and a coordinator's hire_teammate. */
 export const makeHiring = (hr: {
@@ -79,6 +80,7 @@ export const makeHiring = (hr: {
 			task: string,
 			size = 1,
 		) {
+			yield* Effect.sync(() => count("hires", { teammates: size - 1 }));
 			const welcome = onboarding();
 			const welcomeTs = yield* slack.post(event.channel, threadTs, welcome).pipe(Effect.orElseSucceed(() => ""));
 			// The welcome says, in small print, what HR is doing right now, until the badge prints over it.

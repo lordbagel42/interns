@@ -5,6 +5,7 @@ import { type HandIn, Office, type RunOutcome } from "./office.ts";
 import { badge, fallbackLastWords, firing, type Mood } from "./persona.ts";
 import { Slack } from "./slack.ts";
 import { isTeammate } from "./team.ts";
+import { count } from "./telemetry.ts";
 
 /** The end of a shift: the result, the pink slip and last words in the thread, and the desk put to sleep. */
 export const makeFiring = (hr: {
@@ -31,6 +32,7 @@ export const makeFiring = (hr: {
 			/** Everything the intern already said in the thread this shift. */
 			relayedText: ReadonlySet<string> = new Set(),
 		) {
+			yield* Effect.sync(() => count("fired", { mood: work?.mood ?? "none" }));
 			const p = personaOf(intern);
 			// Nobody polls GitHub for an intern who no longer works here.
 			yield* office.stopWatches(intern.conversationId).pipe(Effect.ignore);

@@ -6,6 +6,7 @@ import { Context, Effect, Layer, Option, Redacted, Schedule, Schema } from "effe
 import { SqlClient } from "effect/sql";
 import { AppConfig } from "./config.ts";
 import { badge, type Persona, portrait } from "./persona.ts";
+import { count, traced } from "./telemetry.ts";
 
 export class SlackError extends Schema.TaggedError<SlackError>()("SlackError", {
 	method: Schema.String,
@@ -227,16 +228,23 @@ export class Slack extends Context.Service<
 			const web = new WebClient(Redacted.value(slackToken), clientOptions);
 			const userWeb = Option.map(slackUserToken, (token) => new WebClient(Redacted.value(token), clientOptions));
 			const call = <A>(method: string, f: () => Promise<A>) =>
-				Effect.tryPromise({
-					try: f,
-					// Slack's error code alone ("missing_scope") hides what it needed; its response says.
-					catch: (e) => {
-						const data =
-							typeof e === "object" && e !== null && "data" in e ? (e.data as { error?: unknown }) : undefined;
-						const message = data?.error ? JSON.stringify(data) : e instanceof Error ? e.message : String(e);
-						return new SlackError({ method, message });
-					},
-				});
+				traced(
+					`slack.${method}`,
+					{ "slack.method": method },
+					Effect.tryPromise({
+						try: f,
+						// Slack's error code alone ("missing_scope") hides what it needed; its response says.
+						catch: (e) => {
+							const data =
+								typeof e === "object" && e !== null && "data" in e ? (e.data as { error?: unknown }) : undefined;
+							const message = data?.error ? JSON.stringify(data) : e instanceof Error ? e.message : String(e);
+							return new SlackError({ method, message });
+						},
+					}),
+				).pipe(
+					Effect.tap(() => Effect.sync(() => count("slack", { method, ok: true }))),
+					Effect.tapError(() => Effect.sync(() => count("slack", { method, ok: false }))),
+				);
 
 			const auth = yield* call("auth.test", () => web.auth.test()).pipe(Effect.orDie);
 			const botUserId = auth.user_id ?? "";
