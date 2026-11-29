@@ -207,7 +207,17 @@ export class Hr extends Context.Service<
 				const show = (title: string, done: boolean) =>
 					office.timeline(intern.conversationId).pipe(
 						Effect.map((steps) =>
-							planBlocks(title, steps.slice(steps.findLastIndex((s) => s.kind === "input") + 1), done, watch),
+							// From the stint's assignment on; steers are inputs too, so look for HR's wording.
+							planBlocks(
+								title,
+								steps.slice(
+									steps.findLastIndex(
+										(s) => s.kind === "input" && /What HR understood the task to be|You've been rehired/.test(s.text),
+									) + 1,
+								),
+								done,
+								watch,
+							),
 						),
 						Effect.flatMap((blocks) => {
 							const json = JSON.stringify(blocks);
