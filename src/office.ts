@@ -379,8 +379,8 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) {
 								ownership: { kind: "ownerless" },
 								agent: {
 									model: { provider: PROVIDER, modelId: llm.modelId },
+									// No turn limit: the 15-minute shift clock is what ends a long run.
 									instructions,
-									maxTurns: 40,
 								},
 								init: async (tx, id) => {
 									(await tx.doc(SpriteDoc, id)).name = sprite;
@@ -471,7 +471,7 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) {
 					),
 				brief: (conversationId, instructions) =>
 					conversation(conversationId).pipe(
-						Effect.flatMap((c) => op("brief", () => c.configure({ instructions }, context))),
+						Effect.flatMap((c) => op("brief", () => c.configure({ instructions, maxTurns: null }, context))),
 						Effect.asVoid,
 					),
 				url: (name) =>
