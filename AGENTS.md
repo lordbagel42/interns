@@ -9,6 +9,11 @@
 - Run `pnpm format` to fix Biome's formatting and import order.
 - Do not turn off a lint rule, raise a limit, or add an ignore comment to make CI pass. Fix the code. Change `biome.json` or `.oxlintrc.json` only when that is the task.
 
+## Finishing a thread
+
+- When a small task is done, archive its Amp thread yourself (`update_thread` with `archived: true`) once its last push has every check green on the commit, including the `Fly.io` deploy. Small means a fix, a tweak, or a docs or config change: a commit or two that nobody needs to come back to.
+- Do not archive a thread that built a big feature, has unpushed or failing work, or ends asking a question; leave those for review.
+
 ## File size
 
 - oxlint fails any file over 800 lines of code (blank lines and comments do not count). When a change takes a file near that limit, split it along a real boundary first, such as one service, one feature, or the prompt text, instead of trimming lines.
