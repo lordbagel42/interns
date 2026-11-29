@@ -60,6 +60,21 @@ const openuiFiles = (): Record<string, string> => {
 /** The firecrawl command, installed on each reset like the OpenUI files, so a deploy updates it on every desk. */
 const FIRECRAWL = readFileSync(new URL("../sprite/firecrawl", import.meta.url), "utf8");
 
+/** Firecrawl's official agent skills, by path under the desk's shared skills directory, beside the gateway skill. */
+const FIRECRAWL_SKILLS = (() => {
+	const root = new URL("../sprite/firecrawl-skills/", import.meta.url);
+	const files: Record<string, string> = {};
+	const walk = (dir: URL, at: string) => {
+		for (const entry of readdirSync(dir, { withFileTypes: true }))
+			if (entry.isDirectory()) walk(new URL(`${entry.name}/`, dir), `${at}${entry.name}/`);
+			else if (entry.name.endsWith(".md") && at)
+				files[`${at}${entry.name}`] = readFileSync(new URL(entry.name, dir), "utf8");
+	};
+	walk(root, "");
+	return files;
+})();
+const SKILLS_DIR = "/home/sprite/.sprite-shared/skills";
+
 const isSpriteLimit = (e: unknown) => /limited to \d+ sprites|sprite limit/i.test(String(e));
 
 export type HandIn = {
@@ -331,6 +346,19 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) fs.
 								["-c", "sudo tee /usr/local/bin/firecrawl >/dev/null && sudo chmod +x /usr/local/bin/firecrawl"],
 								{ input: FIRECRAWL },
 							);
+						await client.sprite(name).execFileHTTP(
+							"node",
+							[
+								"-e",
+								`const fs = require("fs"), path = require("path");
+for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) {
+	const file = path.join(${JSON.stringify(SKILLS_DIR)}, n);
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, t);
+}`,
+							],
+							{ input: JSON.stringify(FIRECRAWL_SKILLS) },
+						);
 					}),
 				destroy: (name) =>
 					op("destroy", async () => {
