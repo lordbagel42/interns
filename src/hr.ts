@@ -307,6 +307,8 @@ export class Hr extends Context.Service<
 				outcome: RunOutcome,
 				work: HandIn | undefined,
 				resultPosted = false,
+				/** Everything the intern already said in the thread this shift. */
+				relayedText: ReadonlySet<string> = new Set(),
 			) {
 				const p = personaOf(intern);
 				const letGoBecause = laidOff.get(intern.number);
@@ -321,8 +323,9 @@ export class Hr extends Context.Service<
 					outcome.lastAnswer ??
 					(outcome.reason ? `i couldn't finish (${outcome.reason}). sorry.` : "i handed in nothing. sorry.");
 				const lastWords = work?.lastWords ?? fallbackLastWords(mood);
-				// An empty result means the intern already answered in the thread.
-				if (!resultPosted && result.trim()) {
+				// An empty result, or one the intern already said word for word (a `say`, or its last answer on a shift with
+				// no hand-in), is already answered in the thread.
+				if (!resultPosted && result.trim() && !relayedText.has(result)) {
 					yield* slack.post(intern.channel, intern.threadTs, result, p).pipe(Effect.ignore);
 					yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, result);
 				}
@@ -404,15 +407,19 @@ export class Hr extends Context.Service<
 				// Each run gets its own plan block, posted where the conversation is, showing that run's steps.
 				let board = yield* newBoard;
 				let boardSince = 0;
+				// Everything the intern said in the thread this shift, by `say` or as plain text, so its result isn't posted twice.
+				const relayedText = new Set<string>();
 				const post = (text: string) =>
-					slack.post(intern.channel, intern.threadTs, text, p).pipe(
+					Effect.sync(() => {
+						relayedText.add(text);
+					}).pipe(
+						Effect.andThen(slack.post(intern.channel, intern.threadTs, text, p)),
 						Effect.ignore,
 						Effect.andThen(memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, text)),
 					);
 				// What the intern writes outside its tools shows as its message on the transcript page, so it goes in the
 				// thread too. Text from before this shift started (a restart's rejoin) was already relayed.
 				const relayed = new Set<string>();
-				const relayedText = new Set<string>();
 				for (const s of yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => [])))
 					if (s.kind === "text") relayed.add(s.id);
 				const relayLock = yield* Semaphore.make(1);
@@ -428,7 +435,6 @@ export class Hr extends Context.Service<
 								(s) => {
 									relayed.add(s.id);
 									if (s.kind !== "text") return Effect.void;
-									relayedText.add(s.text);
 									return post(s.text);
 								},
 								{ discard: true },
@@ -580,12 +586,12 @@ export class Hr extends Context.Service<
 							(s) => s.kind === "tool" && s.name === "hand_in",
 						)?.at ?? start) < start;
 					const followUp = next !== undefined && next !== input;
-					// A follow-up that already said its result in the thread doesn't say it twice; a "say" status line
-					// during the run is not an answer, so it must not swallow the hand-in.
-					const said = work.result.trim();
-					if (!lingeredBefore && said && !relayedText.has(work.result) && !relayedText.has(said)) {
-						yield* slack.post(intern.channel, intern.threadTs, work.result, p).pipe(Effect.ignore);
-						yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, work.result);
+					// An empty result means the intern answered in the thread, so its last answer stands in for it. Either is
+					// posted unless the intern already said it word for word; a "say" status line doesn't swallow a hand-in.
+					const answer = work.result.trim() ? work.result : outcome.lastAnswer;
+					if (!lingeredBefore && answer?.trim() && !relayedText.has(answer) && !relayedText.has(answer.trim())) {
+						yield* slack.post(intern.channel, intern.threadTs, answer, p).pipe(Effect.ignore);
+						yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, answer);
 					}
 					resultPosted = true;
 					const mailbox = yield* Queue.unbounded<string>();
@@ -614,14 +620,7 @@ export class Hr extends Context.Service<
 				}
 				stints.delete(intern.number);
 				const work = yield* Ref.get(handedIn);
-				// With no hand-in, or a hand-in that left the result empty because the intern answered in the thread, the
-				// result is that answer: already posted only if it is the intern's last message, word for word.
-				const answeredInThread = outcome.lastAnswer !== undefined && relayedText.has(outcome.lastAnswer);
-				const nothingNew =
-					!laidOff.has(intern.number) &&
-					answeredInThread &&
-					(!work || !work.result.trim() || work.result.trim() === outcome.lastAnswer);
-				yield* fire(intern, start, outcome, work, resultPosted || nothingNew);
+				yield* fire(intern, start, outcome, work, resultPosted, relayedText);
 			});
 
 			/**
