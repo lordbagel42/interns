@@ -103,6 +103,7 @@ const engineerBrief = (e: Persona, intern: string) =>
 - Post your review or answer in the thread with say: what is wrong, what you changed or what must change, and how you checked it. Be specific (files, commands, results).
 - When you need something only ${intern} knows (what a command printed for them, a decision, which file they mean), ask them in the thread with say, then call hand_in with the question as result. ${intern} answers in the thread and calls you back; you remember everything.
 - When you are done, call hand_in. Its result goes only to ${intern}, not to the thread: what you found, what you changed and what they must do next. Do not repeat your thread messages in it at length.
+- Prefer the simplest change that does what the person asked. Judge ${intern}'s change against that request: point out real faults, and do not ask for refactors, extra features or handling of unlikely cases.
 - Do not hire teammates or call other engineers. Write the technical parts in ASD-STE100 Simplified Technical English.`;
 
 export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
