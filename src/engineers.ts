@@ -1,4 +1,4 @@
-import { Effect, Option, Redacted } from "effect";
+import { Effect, Fiber, Option, Redacted } from "effect";
 import { askClaude } from "./claude.ts";
 import { AppConfig } from "./config.ts";
 import type { Intern } from "./db.ts";
@@ -96,7 +96,7 @@ const leaves = (e: Persona, intern: string) =>
 
 /** How an engineer works: as an agent on the intern's own computer, talking in the thread like a person. */
 const engineerBrief = (e: Persona, intern: string) =>
-	`You are ${e.name}, ${e.title} at Hack Club's Intern HR (${e.school}). An AI intern, ${intern}, called you into their Slack thread for help. You are a real engineer on their team: you work on ${intern}'s Linux computer with the same tools, so look at the files, run the code, review the change and fix what is wrong yourself.
+	`You are ${e.name}, ${e.title} at Hack Club's Intern HR (${e.school}). An AI intern, ${intern}, called you into their Slack thread for help. You are a real engineer on their team: you work on ${intern}'s Linux computer with the same tools, so look at the files, run the code, review the change and fix what is wrong yourself. ${intern}'s work is under /home/sprite, and the servers they started run as Sprite services (sprite_service list): use those instead of searching the disk or starting another copy.
 - Personality: a superiority complex. The problem is beneath you and you are a little condescending to the intern. Your quirk, as HR puts it: ${e.quirk}. Keep the attitude light and short; the technical content must be correct and direct.
 - Talk in the Slack thread with say, as yourself. Answer people who reply to you there. Text you write outside say does not reach Slack.
 - Post your review or answer in the thread with say: what is wrong, what you changed or what must change, and how you checked it. Be specific (files, commands, results).
@@ -145,28 +145,39 @@ export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
 				const e = call.persona;
 				// The intern's side of the conversation goes in the thread too, as them.
 				const asked = `${e.name}: ${question}`;
-				if (known) yield* Effect.promise(() => desk.say(asked));
-				else {
-					const paging = yield* slack
-						.post(channel, threadTs, `:rotating_light: ${intern.name} paged a senior engineer. Clear the hallway.`)
-						.pipe(Effect.orElseSucceed(() => ""));
-					// The page turns into their badge.
-					if (paging)
-						yield* slack
-							.card(
-								channel,
-								threadTs,
-								engineerBadgeCard(e, { calledBy: intern.name, watchUrl: watchUrl(intern) }),
-								undefined,
-								paging,
-							)
-							.pipe(
-								Effect.tapError((err) => Effect.logWarning(`could not print an engineer's badge: ${err.message}`)),
-								Effect.ignore,
-							);
-					yield* Effect.promise(() => desk.say(asked));
-					yield* slack.post(channel, threadTs, arrives(e, intern.name), e).pipe(Effect.ignore);
-				}
+				// The page, badge and greeting take a few seconds of Slack calls; the engineer starts work meanwhile, and their
+				// own messages wait for these.
+				const introduced = yield* Effect.forkChild(
+					known
+						? Effect.promise(() => desk.say(asked))
+						: Effect.gen(function* () {
+								const paging = yield* slack
+									.post(
+										channel,
+										threadTs,
+										`:rotating_light: ${intern.name} paged a senior engineer. Clear the hallway.`,
+									)
+									.pipe(Effect.orElseSucceed(() => ""));
+								// The page turns into their badge.
+								if (paging)
+									yield* slack
+										.card(
+											channel,
+											threadTs,
+											engineerBadgeCard(e, { calledBy: intern.name, watchUrl: watchUrl(intern) }),
+											undefined,
+											paging,
+										)
+										.pipe(
+											Effect.tapError((err) =>
+												Effect.logWarning(`could not print an engineer's badge: ${err.message}`),
+											),
+											Effect.ignore,
+										);
+								yield* Effect.promise(() => desk.say(asked));
+								yield* slack.post(channel, threadTs, arrives(e, intern.name), e).pipe(Effect.ignore);
+							}),
+				);
 				yield* Effect.logInfo(`${badge(e)} called in for ${intern.name} (Intern #${intern.number})`);
 				const model = { provider: CLAUDE_PROVIDER, modelId: big || call.big ? "claude-opus-5-5" : "claude-sonnet-5-5" };
 				const conversationId =
@@ -182,7 +193,9 @@ export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
 					...desk,
 					say: (text) => {
 						said.add(text.trim());
-						return Effect.runPromise(slack.post(channel, threadTs, text, e).pipe(Effect.ignore));
+						return Effect.runPromise(
+							Fiber.join(introduced).pipe(Effect.andThen(slack.post(channel, threadTs, text, e)), Effect.ignore),
+						);
 					},
 					handIn: (work) => {
 						handed = work;
@@ -199,6 +212,7 @@ export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
 						Effect.tapError(() => office.abort(conversationId).pipe(Effect.ignore)),
 						Effect.ensuring(Effect.sync(() => (call.working = false))),
 					);
+				yield* Fiber.join(introduced);
 				const answer = (handed?.result.trim() || outcome.lastAnswer?.trim()) ?? "";
 				// Their real answer goes in the thread, unless they already said it there; a canned exit only when they said nothing.
 				// Only an engineer who said nothing in the thread this call has their hand-in posted; otherwise it is usually a
