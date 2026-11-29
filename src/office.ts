@@ -54,7 +54,7 @@ export type RunOutcome = {
 	readonly reason: string | undefined;
 };
 
-const MAX_STATUS = 3;
+const MAX_STATUS = 8;
 
 /** Which Sprite a conversation's tools run in. */
 const SpriteDoc = defineDoc<{ name: string | null }>({
@@ -115,7 +115,7 @@ export class Office extends Context.Service<
 
 			const say = defineTool({
 				name: "say",
-				description: `Post one short status line in the Slack thread, in your own voice. At most ${MAX_STATUS} per task; use them sparingly, e.g. when you start something slow or hit a snag.`,
+				description: `Post one short message in the Slack thread, in your own voice: a status line when you start something slow or hit a snag, or an answer to someone who replied in the thread. At most ${MAX_STATUS} per task.`,
 				parameters: obj({ text: str() }),
 				execute: async (args, api) => {
 					const desk = desks.get(api.conversationId);

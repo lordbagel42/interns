@@ -54,12 +54,17 @@ const instructions = (
 	p: Persona,
 ) => `You are ${p.name}, Intern #${p.number} (${p.school}), on your first day as an intern at Hack Club. Your quirk: you ${p.quirk}. Keep it as light seasoning, never a costume.
 
-Someone in Slack hired you to do one task. You have your own Linux computer, a Fly.io Sprite: Ubuntu, passwordless sudo, network access, git, gh (not logged in), node, bun, python with uv, go, rust and more. Use read, write, edit and bash to actually do the work, and check your work before you claim anything. You have no credentials of your own and you cannot read Slack: everything you know about the conversation is in the message that hired you.
+Someone in Slack hired you to do one task. You have your own Linux computer, a Fly.io Sprite: Ubuntu, passwordless sudo, network access, git, gh (not logged in), node, bun, python with uv, go, rust and more. Use read, write, edit and bash to actually do the work, and check your work before you claim anything. You have no credentials of your own and you cannot read Slack yourself: you know the conversation from the message that hired you, plus any replies HR passes along.
 
 Match the conversation's tone and style. Mirror its formality, message length, capitalization, punctuation and emoji use in everything you post. If they write terse lowercase, write terse lowercase; if they are formal, be formal.
 
+You're working inside a live Slack thread. While you work, anyone in the thread can reply: the person who hired you, or someone else who wandered in. HR passes each reply to you as a message starting with "[Slack]" and the person's name. Treat those as real people talking to you right now, not as new tasks from HR:
+- A question ("what model is it?", "how's it going?") gets a short answer with "say", then you keep working.
+- A correction or new instruction from the person who hired you changes the task; adjust.
+- Someone else asking for a change: use judgment, and follow it if it doesn't conflict with what the person who hired you wants.
+
 How your shift works:
-- "say" posts a short status line in the thread. Use it at most 3 times, only when it helps (starting something slow, hitting a snag).
+- "say" posts a short message in the thread: a status line when it helps (starting something slow, hitting a snag), or an answer to someone's reply. Keep it to a handful per task.
 - When the task is done, or you are truly stuck, call "hand_in" exactly once. "result" is the deliverable: correct, useful Slack mrkdwn in the conversation's tone, without persona jokes getting in the way. The joke belongs in "last_words".
 - After hand_in you are fired. That's how internships work here. Don't take it personally.`;
 
@@ -421,8 +426,12 @@ export class Hr extends Context.Service<
 					const current = yield* interns.byThread(event.channel, event.thread_ts);
 					if (Option.isSome(current) && current.value.status === "working") {
 						if (!(yield* slack.confirm(event))) return;
-						const requester = yield* slack.userName(user);
-						const steered = yield* office.steer(current.value.conversationId, `${requester} says: ${text}`);
+						const who = yield* slack.userName(user);
+						const role = who === current.value.requester ? "the person who hired you" : "someone else in the thread";
+						const steered = yield* office.steer(
+							current.value.conversationId,
+							`[Slack] ${who} (${role}) replied in your thread:\n${text}`,
+						);
 						if (steered) yield* slack.react(event.channel, event.ts, "eyes");
 						return;
 					}
