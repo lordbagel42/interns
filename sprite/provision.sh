@@ -13,7 +13,7 @@ sudo sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu/?#https://mirr
 echo 'Acquire::ForceIPv4 "true";' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
 sudo -E apt-get update -qq
 sudo -E apt-get install -y -qq --no-install-recommends \
-	postgresql postgresql-contrib redis-server ripgrep fd-find ffmpeg imagemagick >/dev/null
+	postgresql postgresql-contrib redis-server ripgrep fd-find ffmpeg imagemagick tmux w3m >/dev/null
 sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
 
 log "pnpm"
@@ -60,6 +60,9 @@ log "headless chromium and agent-browser"
 # Chromium that matches its version.
 npm install --prefix /home/sprite --no-save --no-package-lock playwright >/dev/null 2>&1
 /home/sprite/node_modules/.bin/playwright install --with-deps chromium >/dev/null 2>&1
+# The same Chromium as a plain `chromium` command, for scripts and tools that look for one on PATH.
+CHROME=$(ls -d /home/sprite/.cache/ms-playwright/chromium-*/chrome-linux*/chrome 2>/dev/null | sort -V | tail -1)
+[ -n "$CHROME" ] && sudo ln -sf "$CHROME" /usr/local/bin/chromium
 npm install -g agent-browser >/dev/null 2>&1
 sudo ln -sf "$(npm prefix -g)/bin/agent-browser" /usr/local/bin/agent-browser
 agent-browser install --with-deps >/dev/null 2>&1
