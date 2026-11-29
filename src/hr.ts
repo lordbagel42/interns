@@ -1,5 +1,18 @@
 import { randomUUID } from "node:crypto";
-import { type Cause, Context, Effect, Fiber, Layer, Option, Redacted, Ref, Schedule, Schema, Semaphore } from "effect";
+import {
+	type Cause,
+	Context,
+	Effect,
+	Fiber,
+	Layer,
+	Option,
+	Queue,
+	Redacted,
+	Ref,
+	Schedule,
+	Schema,
+	Semaphore,
+} from "effect";
 import { AppConfig } from "./config.ts";
 import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
 import { Llm } from "./llm.ts";
@@ -31,6 +44,9 @@ const MAINTAINER = "U08R4KDL6UF";
 const STINT_START = /What HR understood the task to be|You've been rehired/;
 
 const BACK_FROM_RESTART = `[HR] The office lost power for a moment (the front desk restarted), which interrupted you. Your last command may have been cut off partway: check what state things are in, then carry on with your task. Your shift continues.`;
+
+/** How long a rehired intern sticks around after handing in, in case the thread needs anything else. */
+const LINGER = "15 minutes";
 
 /** How long one stint may run before HR lets the intern go with cause. */
 const SHIFT = "15 minutes";
@@ -140,6 +156,8 @@ export class Hr extends Context.Service<
 			const stints = new Map<number, number>();
 			/** Working interns someone let go to make room; their shift ends without blame. */
 			const laidOff = new Set<number>();
+			/** Rehired interns who handed in and are sticking around, by number: thread replies go in their mailbox. */
+			const lingering = new Map<number, Queue.Queue<string>>();
 			/** Open waitlist messages, by the one-time code in their buttons. */
 			const waiting = new Map<string, { userId: string; channel: string; ts: string }>();
 			const withSeat = <A, E, R>(work: Effect.Effect<A, E, R>) =>
@@ -273,6 +291,7 @@ export class Hr extends Context.Service<
 				stintStart: number,
 				outcome: RunOutcome,
 				work: HandIn | undefined,
+				resultPosted = false,
 			) {
 				const p = personaOf(intern);
 				const layoff = laidOff.delete(intern.number);
@@ -283,8 +302,10 @@ export class Hr extends Context.Service<
 					outcome.lastAnswer ??
 					(outcome.reason ? `i couldn't finish (${outcome.reason}). sorry.` : "i handed in nothing. sorry.");
 				const lastWords = work?.lastWords ?? (mood === "failed" ? "i was so close." : "tell my desk plant i said bye.");
-				yield* slack.post(intern.channel, intern.threadTs, result, p).pipe(Effect.ignore);
-				yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, result);
+				if (!resultPosted) {
+					yield* slack.post(intern.channel, intern.threadTs, result, p).pipe(Effect.ignore);
+					yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, result);
+				}
 				const pinkSlip = layoff
 					? `:no_entry: *${badge(p)} has been let go to make room for another intern.*`
 					: firing(p, mood);
@@ -382,7 +403,7 @@ export class Hr extends Context.Service<
 						}),
 						Effect.ignore,
 					);
-				const live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
+				let live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
 				const desk: Tools = {
 					say: (text) =>
 						Effect.runPromise(
@@ -422,8 +443,8 @@ export class Hr extends Context.Service<
 					),
 					Effect.orElseSucceed(() => false),
 				);
-				const outcome = yield* (
-					input !== undefined
+				const run = (input: string | undefined) =>
+					(input !== undefined
 						? office.work(intern.conversationId, input, desk)
 						: office.work(intern.conversationId, undefined, desk).pipe(
 								Effect.flatMap((resumed) =>
@@ -434,48 +455,82 @@ export class Hr extends Context.Service<
 									}),
 								),
 							)
-				).pipe(
-					Effect.timeout(SHIFT),
-					Effect.catchTag("TimeoutError", () =>
-						Effect.succeed<RunOutcome>({
-							ok: false,
-							lastAnswer: undefined,
-							reason: "ran out of time",
-						}),
-					),
-					Effect.catchTag("OfficeError", (e) =>
-						Effect.succeed<RunOutcome>({
-							ok: false,
-							lastAnswer: undefined,
-							reason: e.message,
-						}),
-					),
-				);
-				stints.delete(intern.number);
-				yield* Fiber.interrupt(live);
-				// A hand-in made before a restart reached a desk that no longer exists; read it back from the transcript.
-				if (!(yield* Ref.get(handedIn))) {
-					const steps = yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []));
-					const last = steps.findLast((s) => s.kind === "tool" && s.name === "hand_in");
-					const args = (last?.kind === "tool" ? last.args : undefined) as Record<string, string> | undefined;
-					if (args?.result)
-						yield* Ref.set(handedIn, {
-							result: args.result,
-							mood: (["smug", "fine", "panicking", "failed"].includes(args.mood ?? "") ? args.mood : "fine") as Mood,
-							lastWords: args.last_words ?? "",
-							jobTitle: args.job_title ?? "Did something, probably",
-						});
+					).pipe(
+						Effect.timeout(SHIFT),
+						Effect.catchTag("TimeoutError", () =>
+							Effect.succeed<RunOutcome>({
+								ok: false,
+								lastAnswer: undefined,
+								reason: "ran out of time",
+							}),
+						),
+						Effect.catchTag("OfficeError", (e) =>
+							Effect.succeed<RunOutcome>({
+								ok: false,
+								lastAnswer: undefined,
+								reason: e.message,
+							}),
+						),
+					);
+				// A rehired intern who handed in sticks around for a while: a reply in the thread puts them back to work.
+				let next = input;
+				let resultPosted = false;
+				let outcome: RunOutcome;
+				while (true) {
+					const runStart = Date.now();
+					outcome = yield* run(next);
+					yield* Fiber.interrupt(live);
+					// A hand-in made before a restart reached a desk that no longer exists; read it back from the transcript.
+					if (!(yield* Ref.get(handedIn))) {
+						const steps = yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []));
+						const last = steps.findLast((s) => s.kind === "tool" && s.name === "hand_in");
+						const args = (last?.kind === "tool" ? last.args : undefined) as Record<string, string> | undefined;
+						if (args?.result)
+							yield* Ref.set(handedIn, {
+								result: args.result,
+								mood: (["smug", "fine", "panicking", "failed"].includes(args.mood ?? "") ? args.mood : "fine") as Mood,
+								lastWords: args.last_words ?? "",
+								jobTitle: args.job_title ?? "Did something, probably",
+							});
+					}
+					const seconds = Math.round((Date.now() - runStart) / 1000);
+					yield* show(
+						laidOff.has(intern.number)
+							? `Let go after ${seconds}s`
+							: outcome.ok
+								? `Worked for ${seconds}s`
+								: `Stopped after ${seconds}s: ${outcome.reason ?? "something went wrong"}`,
+						true,
+					);
+					const work = yield* Ref.get(handedIn);
+					// Only after a fresh hand-in on a rehire; a restart rejoin (no input) just finishes up.
+					if (intern.rehires === 0 || next === undefined || !work || laidOff.has(intern.number)) break;
+					yield* slack.post(intern.channel, intern.threadTs, work.result, p).pipe(Effect.ignore);
+					yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, work.result);
+					resultPosted = true;
+					const mailbox = yield* Queue.unbounded<string>();
+					lingering.set(intern.number, mailbox);
+					yield* slack
+						.post(
+							intern.channel,
+							intern.threadTs,
+							`:hourglass_flowing_sand: ${p.name} is sticking around for ${LINGER} in case you need anything else. Reply in this thread.`,
+						)
+						.pipe(Effect.ignore);
+					const reply = yield* Queue.take(mailbox).pipe(
+						Effect.timeoutOption(LINGER),
+						Effect.ensuring(Effect.sync(() => lingering.delete(intern.number))),
+					);
+					if (Option.isNone(reply) || laidOff.has(intern.number)) break;
+					next = reply.value;
+					resultPosted = false;
+					yield* Ref.set(handedIn, undefined);
+					stints.set(intern.number, Date.now());
+					shown = "";
+					live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
 				}
-				const seconds = Math.round((Date.now() - start) / 1000);
-				yield* show(
-					laidOff.has(intern.number)
-						? `Let go after ${seconds}s`
-						: outcome.ok
-							? `Worked for ${seconds}s`
-							: `Stopped after ${seconds}s: ${outcome.reason ?? "something went wrong"}`,
-					true,
-				);
-				yield* fire(intern, start, outcome, yield* Ref.get(handedIn));
+				stints.delete(intern.number);
+				yield* fire(intern, start, outcome, yield* Ref.get(handedIn), resultPosted);
 			});
 
 			/**
@@ -725,6 +780,16 @@ export class Hr extends Context.Service<
 						if (to === "nobody") return;
 						if (to === "intern") {
 							const role = who === intern.requester ? "the person who hired you" : "someone else in the thread";
+							const mailbox = lingering.get(intern.number);
+							if (mailbox) {
+								yield* Queue.offer(
+									mailbox,
+									`[Slack] ${who} (${role}) replied in your thread after you handed in. You're still here: do what they ask, then call hand_in again.\n${text}`,
+								);
+								yield* memory.remember(event.channel, event.thread_ts, { slackUser: user, name: who }, text);
+								yield* slack.react(event.channel, event.ts, "eyes");
+								return;
+							}
 							const steered = yield* office.steer(
 								intern.conversationId,
 								`[Slack] ${who} (${role}) replied in your thread:\n${text}`,
@@ -841,6 +906,9 @@ export class Hr extends Context.Service<
 						const who = badge(personaOf(intern.value));
 						yield* slack.update(offer.channel, offer.ts, `<@${userId}> let ${who} go to make room. Onboarding now.`);
 						yield* office.abort(intern.value.conversationId);
+						// A lingering intern has no run to abort; wake them so they leave now.
+						const mailbox = lingering.get(number);
+						if (mailbox) yield* Queue.offer(mailbox, "");
 						yield* Effect.logInfo(`${userId} let ${who} go`);
 					}).pipe(
 						Effect.catchCause((cause) => Effect.logError("letting an intern go failed", cause)),
