@@ -8,6 +8,7 @@ import HandIn from "$lib/components/transcript/hand-in.svelte";
 import InternCard from "$lib/components/transcript/intern-card.svelte";
 import Minimap from "$lib/components/transcript/minimap.svelte";
 import Run from "$lib/components/transcript/run.svelte";
+import TeamPanel from "$lib/components/transcript/team-panel.svelte";
 import * as Empty from "$lib/components/ui/empty/index.js";
 import * as Marker from "$lib/components/ui/marker/index.js";
 import { Skeleton } from "$lib/components/ui/skeleton/index.js";
@@ -114,6 +115,10 @@ onMount(() => {
 			<main class="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-7">
 				<InternCard intern={data.intern} {assignment} {start} {end} handIn={shaped.handIn} totals={cost} />
 
+				{#if data.team}
+					<TeamPanel team={data.team} current={data.intern.number} viewKey={key} />
+				{/if}
+
 				{#if first}
 					<Assignment step={first} {assignment} {start} />
 				{/if}
@@ -132,7 +137,9 @@ onMount(() => {
 							tag="posted in Slack"
 						/>
 					{:else if row.type === "post"}
-						<ChatMessage id={row.id} who={data.intern.name} text={row.text} at={row.step.at} {start} intern tag="posted in Slack" />
+						<ChatMessage id={row.id} who={data.intern.name} text={row.text} at={row.step.at} {start} intern tag={row.tag} />
+					{:else if row.reply.team}
+						<ChatMessage id={row.id} who={row.reply.who} text={row.reply.text} at={row.step.at} {start} tag="messaged the team" />
 					{:else}
 						<ChatMessage
 							id={row.id}

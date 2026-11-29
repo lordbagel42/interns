@@ -231,6 +231,25 @@ What HR understood the task to be: ${task}
 The Slack conversation around it, oldest first:
 ${transcript(lines)}`;
 
+/** A team board as the web page shows it, oldest first. Interns are by number, from the board's `intern-N` actors. */
+export type BoardView = {
+	tasks: Array<{
+		id: string;
+		text: string;
+		state: string;
+		holder: number | null;
+		result: string | null;
+		reason: string | null;
+		at: number;
+	}>;
+	messages: Array<{ id: string; from: number | null; text: string; at: number }>;
+};
+
+const internOf = (actor: string | undefined) => {
+	const n = /intern-(\d+)$/.exec(actor ?? "")?.[1];
+	return n ? Number(n) : null;
+};
+
 export class Hr extends Context.Service<
 	Hr,
 	{
@@ -247,6 +266,8 @@ export class Hr extends Context.Service<
 		readonly recover: Effect.Effect<void>;
 		/** When a working intern's current stint began. */
 		clockedIn(number: number): number | undefined;
+		/** The intern's team board for the web page; empty when they work alone or the board can't be read. */
+		board(intern: Intern): Effect.Effect<BoardView>;
 	}
 >()("interns/Hr") {
 	static readonly layer = Layer.effect(
@@ -475,11 +496,51 @@ export class Hr extends Context.Service<
 			const crewOf = (intern: Intern) =>
 				intern.team === null ? Effect.succeed([intern]) : interns.onTeam(intern.team);
 
+			/** A team's board channel: one per Slack thread, which everyone on the team shares. */
+			const boardChannel = (intern: Intern) =>
+				`team-${intern.channel.toLowerCase()}-${intern.threadTs.replace(".", "-")}`;
+
+			const board = (intern: Intern): Effect.Effect<BoardView> =>
+				intern.team === null
+					? Effect.succeed({ tasks: [], messages: [] })
+					: Effect.tryPromise(async () => {
+							const channel = boardChannel(intern);
+							const [{ tasks }, { messages }] = await Promise.all([
+								teamBoard.tasks.list({ channel, state: "all" }),
+								teamBoard.channel(channel).messages({ limit: 100 }),
+							]);
+							const ids = new Set(tasks.map((t) => t.message.id));
+							return {
+								tasks: tasks.map(({ message: m }) => ({
+									id: String(m.id),
+									text: m.text,
+									state: m.task?.state ?? "ready",
+									holder: internOf(m.task?.claim?.actor),
+									result: m.task?.result ?? null,
+									reason: m.task?.reason ?? null,
+									at: Date.parse(m.createdAt),
+								})),
+								messages: messages
+									.filter((m) => !ids.has(m.id) && !m.deleted)
+									.map((m) => ({
+										id: String(m.id),
+										from: internOf(m.by.actor),
+										text: m.text,
+										at: Date.parse(m.createdAt),
+									}))
+									.sort((a, b) => a.at - b.at),
+							};
+						}).pipe(
+							Effect.catchCause((cause) =>
+								Effect.logWarning("reading a team board failed", cause).pipe(Effect.as({ tasks: [], messages: [] })),
+							),
+						);
+
 			/** Does one thing on the intern's team board, as them, and says how it went. */
 			const teamwork = (intern: Intern) => async (request: TeamRequest) => {
 				const crew = await Effect.runPromise(crewOf(intern));
 				const me = teamBoard.as(`intern-${intern.number}`);
-				const channel = `team-${intern.channel.toLowerCase()}-${intern.threadTs.replace(".", "-")}`;
+				const channel = boardChannel(intern);
 				// A fixed token per intern, so a claim survives a front-desk restart without HR storing it.
 				const token = createHash("sha256").update(`claim:${intern.viewKey}`).digest("base64url");
 				// Claims name the actor ("board:client:intern-12"), messages the profile ("intern-12").
@@ -1657,6 +1718,7 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 					}
 				}),
 				clockedIn: (number) => stints.get(number),
+				board,
 			});
 		}),
 	);

@@ -13,6 +13,8 @@ export type FormerIntern = {
 	firedAt: number | null;
 	tenureMs: number;
 	rehires: number;
+	/** The coordinator's number for everyone on a team; null for an intern who worked alone. */
+	team: number | null;
 	/** When the current stint began, while working. */
 	clockedInAt: number | null;
 	slack: string | null;
@@ -44,4 +46,17 @@ export const stats = (all: FormerIntern[]): Stats => {
 		fastest,
 		employeeOfTheMonth,
 	};
+};
+
+/** "Led a team of 3" or "On Ada's team", for interns who worked on a team. */
+export const teamNotes = (all: FormerIntern[]) => {
+	const size = new Map<number, number>();
+	for (const i of all) if (i.team !== null) size.set(i.team, (size.get(i.team) ?? 0) + 1);
+	const notes = new Map<number, string>();
+	for (const i of all) {
+		if (i.team === null || (size.get(i.team) ?? 0) < 2) continue;
+		const lead = all.find((x) => x.number === i.team);
+		notes.set(i.number, i.number === i.team ? `Led a team of ${size.get(i.team)}` : `On ${lead?.name ?? "a"}'s team`);
+	}
+	return notes;
 };

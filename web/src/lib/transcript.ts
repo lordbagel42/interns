@@ -21,7 +21,33 @@ export type Intern = {
 	status: "working" | "fired" | "retired";
 	jobTitle: string | null;
 };
-export type Transcript = { intern: Intern; steps: Step[] };
+export type Transcript = { intern: Intern; steps: Step[]; team: Team | null };
+
+/** A teammate as GET /api/interns/:key lists them, coordinator first. `key` opens their transcript. */
+export type Member = {
+	number: number;
+	name: string;
+	portrait: string;
+	status: Intern["status"];
+	jobTitle: string | null;
+	coordinator: boolean;
+	key: string;
+	clockedInAt: number | null;
+	tenureMs: number;
+};
+export type TaskState = "ready" | "waiting" | "blocked" | "claimed" | "completed" | "failed" | "canceled";
+export type BoardTask = {
+	id: string;
+	text: string;
+	state: TaskState;
+	holder: number | null;
+	result: string | null;
+	reason: string | null;
+	at: number;
+};
+export type BoardMessage = { id: string; from: number | null; text: string; at: number };
+/** Everyone on the intern's team and their shared board, oldest first. */
+export type Team = { members: Member[]; tasks: BoardTask[]; messages: BoardMessage[] };
 
 export type Assignment = {
 	preamble: string;
@@ -53,10 +79,12 @@ export const parseAssignment = (text: string): Assignment | null => {
 	};
 };
 
-export type Reply = { who: string; hirer: boolean; text: string };
+export type Reply = { who: string; hirer: boolean; text: string; team?: boolean };
 
 /** Later inputs are people replying in the Slack thread while the intern works. */
 export const parseReply = (text: string): Reply => {
+	const team = /^\[Team\]\s+([^:\n]+):\s*([\s\S]*)$/.exec(text);
+	if (team) return { who: team[1] ?? "", hirer: false, text: (team[2] ?? "").trim(), team: true };
 	let m = /^\[Slack\]\s+(.+?)(?:\s+\(([^)]*)\))?\s+replied[^\n]*?:?\s*\n([\s\S]*)$/.exec(text);
 	if (m) return { who: m[1] ?? "", hirer: /hired/.test(m[2] ?? ""), text: (m[3] ?? "").trim() };
 	m = /^([^\n:]{1,60}?) says: ([\s\S]*)$/.exec(text);
@@ -68,11 +96,18 @@ export const parseReply = (text: string): Reply => {
 export type Row =
 	| { type: "run"; id: string; steps: Step[]; start: number; end: number }
 	| { type: "said"; id: string; step: TextStep }
-	| { type: "post"; id: string; step: ToolStep; text: string }
+	| { type: "post"; id: string; step: ToolStep; text: string; tag: string }
 	| { type: "reply"; id: string; step: TextStep; reply: Reply };
 
 const argsOf = (s: ToolStep) => (s.args && typeof s.args === "object" ? (s.args as Record<string, unknown>) : {});
 export const args = argsOf;
+
+/** Tools whose text the page shows as a message, with what the intern did with it. */
+const POSTS: Record<string, { field: string; tag: string }> = {
+	say: { field: "text", tag: "posted in Slack" },
+	team_message: { field: "text", tag: "messaged the team" },
+	hire_teammate: { field: "job", tag: "hired a teammate for" },
+};
 
 /** When a step stopped: a tool's end, or the start of whatever came next. */
 const endOf = (s: Step, next: Step | undefined, now: number) =>
@@ -88,7 +123,7 @@ export const toRows = (steps: Step[], now: number) => {
 			handIn = s;
 			return;
 		}
-		if (s.kind === "thinking" || (s.kind === "tool" && s.name !== "say")) {
+		if (s.kind === "thinking" || (s.kind === "tool" && !POSTS[s.name])) {
 			if (!run) {
 				run = { type: "run", id: `run-${s.id}`, steps: [], start: s.at, end: s.at };
 				rows.push(run);
@@ -99,8 +134,9 @@ export const toRows = (steps: Step[], now: number) => {
 		}
 		run = null;
 		if (s.kind === "tool") {
-			const text = argsOf(s).text;
-			rows.push({ type: "post", id: s.id, step: s, text: typeof text === "string" ? text : s.title });
+			const post = POSTS[s.name] ?? { field: "text", tag: "" };
+			const text = argsOf(s)[post.field];
+			rows.push({ type: "post", id: s.id, step: s, text: typeof text === "string" ? text : s.title, tag: post.tag });
 		} else if (s.kind === "text") rows.push({ type: "said", id: s.id, step: s });
 		else if (s.kind === "input") rows.push({ type: "reply", id: s.id, step: s, reply: parseReply(s.text) });
 	});
@@ -175,3 +211,15 @@ export const initials = (name: string) =>
 		.map((w) => w[0])
 		.join("")
 		.toUpperCase();
+
+/** The team board's columns, left to right. Dropped shows only when a task failed or was canceled. */
+export const COLUMNS: { label: string; states: TaskState[] }[] = [
+	{ label: "To do", states: ["ready", "waiting", "blocked"] },
+	{ label: "In progress", states: ["claimed"] },
+	{ label: "Done", states: ["completed"] },
+	{ label: "Dropped", states: ["failed", "canceled"] },
+];
+
+/** The task a teammate holds now, if any. */
+export const holding = (team: Team, number: number) =>
+	team.tasks.find((t) => t.state === "claimed" && t.holder === number) ?? null;

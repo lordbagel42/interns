@@ -48,8 +48,8 @@ const items: WaterfallData = $derived([
 				: r.type === "said"
 					? `${name} said`
 					: r.type === "post"
-						? "Posted in Slack"
-						: `${r.reply.who} replied`;
+						? r.tag.replace(/^./, (c) => c.toUpperCase()).replace(/ for$/, "")
+						: `${r.reply.who} ${r.reply.team ? "messaged the team" : "replied"}`;
 		return {
 			value: r.id,
 			label,

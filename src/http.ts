@@ -105,6 +105,7 @@ const wall = HttpRouter.add(
 				firedAt: i.firedAt,
 				tenureMs: i.tenureMs,
 				rehires: i.rehires,
+				team: i.team,
 				clockedInAt: i.status === "working" ? (hr.clockedIn(i.number) ?? i.hiredAt) : null,
 				slack: i.channel.startsWith("D") ? null : `${slackUrl}/archives/${i.channel}/p${i.threadTs.replace(".", "")}`,
 			})),
@@ -124,6 +125,9 @@ const home = HttpRouter.add("GET", "/", page);
 /** An intern's read-only transcript. The URL's key is the only thing that grants access. */
 const watch = HttpRouter.add("GET", "/interns/:key", page);
 
+/** A team's board, through any teammate's transcript key. */
+const teamPage = HttpRouter.add("GET", "/teams/:key", page);
+
 const transcript = HttpRouter.add(
 	"GET",
 	"/api/interns/:key",
@@ -132,7 +136,10 @@ const transcript = HttpRouter.add(
 		const found = yield* (yield* Interns).byViewKey(key ?? "");
 		if (Option.isNone(found) || !key) return HttpServerResponse.empty({ status: 404 });
 		const i = found.value;
+		const hr = yield* Hr;
 		const steps = yield* (yield* Office).timeline(i.conversationId).pipe(Effect.orElseSucceed(() => []));
+		// Teammates share the Slack thread, so a link to one transcript may lead to the others'.
+		const crew = i.team === null ? [] : yield* (yield* Interns).onTeam(i.team);
 		return yield* HttpServerResponse.json({
 			intern: {
 				number: i.number,
@@ -142,10 +149,27 @@ const transcript = HttpRouter.add(
 				jobTitle: i.jobTitle,
 			},
 			steps: steps.map((s) => (s.kind === "tool" ? { ...s, title: toolTitle(s.name, s.args) } : s)),
+			team:
+				crew.length > 1
+					? {
+							members: crew.map((m) => ({
+								number: m.number,
+								name: m.name,
+								portrait: portrait(m),
+								status: m.status,
+								jobTitle: m.jobTitle,
+								coordinator: m.number === i.team,
+								key: m.viewKey,
+								clockedInAt: m.status === "working" ? (hr.clockedIn(m.number) ?? m.hiredAt) : null,
+								tenureMs: m.tenureMs,
+							})),
+							...(yield* hr.board(i)),
+						}
+					: null,
 		});
 	}),
 );
 
 const health = HttpRouter.add("GET", "/healthz", HttpServerResponse.text("ok"));
 
-export const Routes = Layer.mergeAll(slackEvents, slackInteractivity, wall, home, watch, transcript, health);
+export const Routes = Layer.mergeAll(slackEvents, slackInteractivity, wall, home, watch, teamPage, transcript, health);

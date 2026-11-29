@@ -3,13 +3,14 @@ import ExternalLinkIcon from "@lucide/svelte/icons/external-link";
 import IdCardIcon from "@lucide/svelte/icons/id-card";
 import RepeatIcon from "@lucide/svelte/icons/repeat";
 import TrophyIcon from "@lucide/svelte/icons/trophy";
+import UsersIcon from "@lucide/svelte/icons/users";
 import { onMount } from "svelte";
 import { Badge } from "$lib/components/ui/badge/index.js";
 import * as Card from "$lib/components/ui/card/index.js";
 import * as Empty from "$lib/components/ui/empty/index.js";
 import { Skeleton } from "$lib/components/ui/skeleton/index.js";
 import { clock, day, dur } from "$lib/transcript.js";
-import { type FormerIntern, MOODS, stats } from "$lib/wall.js";
+import { type FormerIntern, MOODS, stats, teamNotes } from "$lib/wall.js";
 
 let interns = $state<FormerIntern[] | null>(null);
 let offline = $state(false);
@@ -20,6 +21,7 @@ const former = $derived(
 	(interns ?? []).filter((i) => i.status !== "working").sort((a, b) => (b.firedAt ?? 0) - (a.firedAt ?? 0)),
 );
 const s = $derived(stats(interns ?? []));
+const teams = $derived(teamNotes(interns ?? []));
 
 async function poll() {
 	try {
@@ -119,7 +121,7 @@ const n = (x: number) => x.toLocaleString("en-US");
 								<div class="min-w-0 flex-1">
 									<div class="truncate text-sm font-medium">{i.name}</div>
 									<div class="truncate text-xs text-muted-foreground">
-										<span class="font-mono">#{n(i.number)}</span> · {i.school}
+										<span class="font-mono">#{n(i.number)}</span> · {teams.get(i.number) ?? i.school}
 									</div>
 								</div>
 								<span class="flex items-center gap-2 font-mono text-xs tabular-nums text-muted-foreground" title="Time on this shift">
@@ -172,6 +174,11 @@ const n = (x: number) => x.toLocaleString("en-US");
 										{#if mood}<Badge variant="outline" class={mood.tone}>{mood.label}</Badge>{/if}
 									</div>
 									<p class="text-[15px] leading-snug font-medium text-pretty">{i.jobTitle ?? "Did something, probably"}</p>
+									{#if teams.get(i.number)}
+										<p class="-mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+											<UsersIcon class="size-3 shrink-0" />{teams.get(i.number)}
+										</p>
+									{/if}
 									{#if i.lastWords}
 										<blockquote class="border-l-2 pl-3 text-sm text-muted-foreground italic text-pretty">
 											“{i.lastWords}”
