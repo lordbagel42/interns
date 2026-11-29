@@ -9,6 +9,8 @@ log "apt packages"
 # Sprites can't reach Canonical's archive.ubuntu.com or security.ubuntu.com; use a mirror that answers.
 sudo sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu/?#https://mirror.pit.teraswitch.com/ubuntu/#g' \
 	/etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2>/dev/null || true
+# Sprites have no IPv6 egress, and apt otherwise tries a mirror's IPv6 addresses first and fails.
+echo 'Acquire::ForceIPv4 "true";' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
 sudo -E apt-get update -qq
 sudo -E apt-get install -y -qq --no-install-recommends \
 	postgresql postgresql-contrib redis-server ripgrep fd-find ffmpeg imagemagick >/dev/null
