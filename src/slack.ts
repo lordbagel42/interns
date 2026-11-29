@@ -5,6 +5,7 @@ import { type KnownBlock, WebClient } from "@slack/web-api";
 import { Context, Effect, Layer, Option, Redacted, Schedule, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { AppConfig } from "./config.ts";
+import { guard, offLimits } from "./off-limits.ts";
 import { badge, type Persona, portrait } from "./persona.ts";
 import { count, traced } from "./telemetry.ts";
 
@@ -123,6 +124,8 @@ export class Slack extends Context.Service<
 	Slack,
 	{
 		readonly botUserId: string;
+		/** Whether HR keeps out of this channel entirely: its name says "announce". */
+		offLimits(channel: string): Effect.Effect<boolean>;
 		/** Posts in a thread, as an intern when `persona` is given, otherwise as HR. Returns the message ts. */
 		post(channel: string, threadTs: string, text: string, persona?: Persona): Effect.Effect<string, SlackError>;
 		/** Posts a Block Kit message in a thread, as an intern when `persona` is given, otherwise as HR. Returns its ts. */
@@ -225,8 +228,8 @@ export class Slack extends Context.Service<
 				// Interns name methods; an absolute URL there would send the token to that URL.
 				allowAbsoluteUrls: false,
 			};
-			const web = new WebClient(Redacted.value(slackToken), clientOptions);
-			const userWeb = Option.map(slackUserToken, (token) => new WebClient(Redacted.value(token), clientOptions));
+			const web = guard(new WebClient(Redacted.value(slackToken), clientOptions));
+			const userWeb = Option.map(slackUserToken, (token) => guard(new WebClient(Redacted.value(token), clientOptions)));
 			const call = <A>(method: string, f: () => Promise<A>) =>
 				traced(
 					`slack.${method}`,
@@ -388,6 +391,7 @@ export class Slack extends Context.Service<
 
 			return Slack.of({
 				botUserId,
+				offLimits: (channel) => Effect.promise(() => offLimits(web, channel)),
 				post: (channel, threadTs, text, persona) =>
 					call("chat.postMessage", () =>
 						web.chat.postMessage({

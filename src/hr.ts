@@ -537,6 +537,8 @@ export class Hr extends Context.Service<
 					Effect.logInfo(`message ${event.channel}:${event.ts} from ${user}: ${why}`).pipe(
 						Effect.andThen(interns.noteEvent(`${event.channel}:${event.ts}`, why)),
 					);
+				// Announcement channels are off limits: no hires, no replies, nothing.
+				if (yield* slack.offLimits(event.channel)) return yield* decide("announcement channel: off limits");
 				// "@Intern HR !stop" ends whatever is running in this thread now; replies afterwards still work (RFC i).
 				if (event.thread_ts && isStop(event.slackText ?? text, slack.botUserId)) {
 					if (!(yield* slack.confirm(event))) return yield* decide("Slack could not confirm it");

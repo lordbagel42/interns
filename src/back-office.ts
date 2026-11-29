@@ -18,6 +18,7 @@ import { Context, Effect, Layer, Redacted, Schema, Semaphore } from "effect";
 import { SqlClient } from "effect/sql";
 import { AppConfig, settingsFile } from "./config.ts";
 import { Llm, PROVIDER } from "./llm.ts";
+import { guard } from "./off-limits.ts";
 import { type MessageEvent, Slack } from "./slack.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -88,10 +89,12 @@ export class BackOffice extends Context.Service<
 			const llm = yield* Llm;
 			const sql = yield* SqlClient.SqlClient;
 			const slack = yield* Slack;
-			const web = new WebClient(Redacted.value(slackToken), {
-				retryConfig: { retries: 2, maxRetryTime: 10_000 },
-				timeout: 15_000,
-			});
+			const web = guard(
+				new WebClient(Redacted.value(slackToken), {
+					retryConfig: { retries: 2, maxRetryTime: 10_000 },
+					timeout: 15_000,
+				}),
+			);
 			keepLogs(`${dataDir}/front-desk.log`);
 
 			const slackApi = defineTool({
