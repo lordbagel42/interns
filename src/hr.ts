@@ -431,8 +431,10 @@ export class Hr extends Context.Service<
 					.postBlocks(intern.channel, intern.threadTs, working, planBlocks(working, [], false, watch), p)
 					.pipe(Effect.orElseSucceed(() => ""));
 				// Each run gets its own plan block, posted where the conversation is, showing that run's steps.
-				let board = yield* newBoard;
-				let boardSince = 0;
+				// A rejoin after a restart (no input) gets a block only once the intern runs something, like a follow-up: an
+				// intern who was only sticking around doesn't need a "Worked for 0s" in the thread.
+				let board = input === undefined ? "" : yield* newBoard;
+				let boardSince = input === undefined ? start : 0;
 				// Everything the intern said in the thread this shift, by `say` or as plain text, so its result isn't posted twice.
 				const relayedText = new Set<string>();
 				const post = (text: string) =>
@@ -562,11 +564,14 @@ export class Hr extends Context.Service<
 							}),
 						),
 						Effect.catchTag("OfficeError", (e) =>
-							Effect.succeed<RunOutcome>({
-								ok: false,
-								lastAnswer: undefined,
-								reason: e.message,
-							}),
+							// The front desk is shutting down for a deploy: leave the intern on the clock for the rejoin.
+							/Harness is closed/.test(e.message)
+								? Effect.interrupt
+								: Effect.succeed<RunOutcome>({
+										ok: false,
+										lastAnswer: undefined,
+										reason: e.message,
+									}),
 						),
 					);
 				// A rehired intern who handed in sticks around for a while: a reply in the thread puts them back to work.
