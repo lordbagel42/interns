@@ -91,10 +91,17 @@ const wall = HttpRouter.add(
 	}),
 );
 
-const watchPage = readFileSync(new URL("./watch.html", import.meta.url), "utf8");
+/** The transcript viewer, built from web/ into one self-contained page by `pnpm --dir web build`. */
+const viewer = new URL("../web/dist/index.html", import.meta.url);
 
 /** An intern's read-only transcript. The URL's key is the only thing that grants access. */
-const watch = HttpRouter.add("GET", "/interns/:key", HttpServerResponse.html(watchPage));
+const watch = HttpRouter.add(
+	"GET",
+	"/interns/:key",
+	Effect.try(() => HttpServerResponse.html(readFileSync(viewer, "utf8"))).pipe(
+		Effect.orElseSucceed(() => HttpServerResponse.text("The transcript viewer isn't built.", { status: 503 })),
+	),
+);
 
 const transcript = HttpRouter.add(
 	"GET",
