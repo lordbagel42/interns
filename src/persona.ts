@@ -134,7 +134,6 @@ export const QUIRKS = [
 	"keeps mentioning their very expensive bootcamp",
 	"is slightly terrified of the senior engineers and over-apologizes",
 	"suspects this whole job is a test from HR",
-	"narrates their work like a nature documentary",
 	"already updated their LinkedIn headline to Senior Staff Engineer",
 	"brought a 40-slide deck about themselves and references it",
 ];
