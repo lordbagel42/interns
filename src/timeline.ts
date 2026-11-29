@@ -153,7 +153,13 @@ export const describeStep = (s: Step) => {
 	const when = new Date(s.at).toISOString().slice(11, 19);
 	if (s.kind !== "tool") return `[${when}] ${s.kind}: ${oneLine(s.text, 600)}`;
 	const took = s.durationMs === undefined ? "" : ` in ${seconds(s.durationMs)}`;
-	return `[${when}] tool ${s.name} (${s.status}${took}) ${oneLine(JSON.stringify(s.args ?? {}), 300)} → ${oneLine(s.output ?? "", 500)}`;
+	// The model turn that wrote this call, with its speed, so per-call speed needs no reconstruction.
+	const t = s.turn;
+	const speed =
+		t?.durationMs && t.output !== undefined
+			? ` [turn: ${t.output} tokens out in ${seconds(t.durationMs)}, ${(t.output / (t.durationMs / 1000)).toFixed(1)} tok/s]`
+			: "";
+	return `[${when}] tool ${s.name} (${s.status}${took})${speed} ${oneLine(JSON.stringify(s.args ?? {}), 300)} → ${oneLine(s.output ?? "", 500)}`;
 };
 
 /** What an intern's conversation shows about its model, speed, cost and tool use, for the my_stats tool. */
