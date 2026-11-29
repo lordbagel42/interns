@@ -50,15 +50,16 @@ export class Slack extends Context.Service<
 		readonly botUserId: string;
 		/** Posts in a thread, as an intern when `persona` is given, otherwise as HR. Returns the message ts. */
 		post(channel: string, threadTs: string, text: string, persona?: Persona): Effect.Effect<string, SlackError>;
-		/** Posts a Block Kit message in a thread as HR. Returns the message ts. */
+		/** Posts a Block Kit message in a thread, as an intern when `persona` is given, otherwise as HR. Returns its ts. */
 		postBlocks(
 			channel: string,
 			threadTs: string,
 			text: string,
 			blocks: ReadonlyArray<KnownBlock>,
+			persona?: Persona,
 		): Effect.Effect<string, SlackError>;
-		/** Replaces a message HR posted with plain text, dropping its blocks. */
-		update(channel: string, ts: string, text: string): Effect.Effect<void>;
+		/** Replaces a message's text and blocks; no blocks leaves plain text. */
+		update(channel: string, ts: string, text: string, blocks?: ReadonlyArray<KnownBlock>): Effect.Effect<void>;
 		react(channel: string, ts: string, name: string): Effect.Effect<void>;
 		/** The thread the message is in, or the recent channel history when it is not in a thread, oldest first. */
 		context(channel: string, threadTs: string | undefined, limit?: number): Effect.Effect<ReadonlyArray<ContextLine>>;
@@ -125,6 +126,12 @@ export class Slack extends Context.Service<
 					}),
 				);
 
+			/** Who a message is from: an intern, or HR. */
+			const as = (persona?: Persona) =>
+				persona
+					? { username: badge(persona), icon_emoji: `:${persona.emoji}:` }
+					: { username: "Intern HR", icon_emoji: ":card_index_dividers:" };
+
 			return Slack.of({
 				botUserId,
 				post: (channel, threadTs, text, persona) =>
@@ -134,27 +141,25 @@ export class Slack extends Context.Service<
 							thread_ts: threadTs,
 							text,
 							unfurl_links: false,
-							...(persona
-								? { username: badge(persona), icon_emoji: `:${persona.emoji}:` }
-								: {
-										username: "Intern HR",
-										icon_emoji: ":card_index_dividers:",
-									}),
+							...as(persona),
 						}),
 					).pipe(Effect.map((r) => r.ts ?? "")),
-				postBlocks: (channel, threadTs, text, blocks) =>
+				postBlocks: (channel, threadTs, text, blocks, persona) =>
 					call("chat.postMessage", () =>
 						web.chat.postMessage({
 							channel,
 							thread_ts: threadTs,
 							text,
 							blocks: [...blocks],
-							username: "Intern HR",
-							icon_emoji: ":card_index_dividers:",
+							unfurl_links: false,
+							...as(persona),
 						}),
 					).pipe(Effect.map((r) => r.ts ?? "")),
-				update: (channel, ts, text) =>
-					call("chat.update", () => web.chat.update({ channel, ts, text, blocks: [] })).pipe(Effect.ignore),
+				update: (channel, ts, text, blocks = []) =>
+					call("chat.update", () => web.chat.update({ channel, ts, text, blocks: [...blocks] })).pipe(
+						Effect.tapError((e) => Effect.logWarning(`could not update a message: ${e.message}`)),
+						Effect.ignore,
+					),
 				react: (channel, ts, name) =>
 					call("reactions.add", () => web.reactions.add({ channel, timestamp: ts, name })).pipe(
 						Effect.asVoid,

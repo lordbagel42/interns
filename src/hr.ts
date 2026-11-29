@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Cause, Context, Effect, Layer, Option, Ref, Schema, Semaphore } from "effect";
+import { Cause, Context, Effect, Fiber, Layer, Option, Ref, Schedule, Schema, Semaphore } from "effect";
 import { AppConfig } from "./config.ts";
 import { type Intern, Interns, personaOf } from "./db.ts";
 import { Llm } from "./llm.ts";
@@ -15,6 +15,7 @@ import {
 	spriteName,
 	welcomeBack,
 } from "./persona.ts";
+import { planBlocks, watchLink } from "./progress.ts";
 import { type ContextLine, type MessageEvent, Slack } from "./slack.ts";
 
 /** How long one stint may run before HR lets the intern go with cause. */
@@ -70,7 +71,8 @@ export class Hr extends Context.Service<
 	static readonly layer = Layer.effect(
 		Hr,
 		Effect.gen(function* () {
-			const { maxInterns } = yield* AppConfig;
+			const { maxInterns, publicUrl } = yield* AppConfig;
+			const watchUrl = (i: Intern) => `${publicUrl}/interns/${i.viewKey}`;
 			const slack = yield* Slack;
 			const office = yield* Office;
 			const interns = yield* Interns;
@@ -175,6 +177,32 @@ export class Hr extends Context.Service<
 				const start = Date.now();
 				stints.set(intern.number, start);
 				const handedIn = yield* Ref.make<HandIn | undefined>(undefined);
+				// The intern's thinking steps, as one plan block in the thread that follows along while they work.
+				const watch = watchLink(watchUrl(intern), p.name);
+				const working = `${p.name} is working…`;
+				const board = yield* slack
+					.postBlocks(intern.channel, intern.threadTs, working, planBlocks(working, [], false, watch), p)
+					.pipe(Effect.orElseSucceed(() => ""));
+				let shown = "";
+				const show = (title: string, done: boolean) =>
+					office.timeline(intern.conversationId).pipe(
+						Effect.map((steps) =>
+							planBlocks(
+								title,
+								steps.filter((s) => s.at >= start - 2000),
+								done,
+								watch,
+							),
+						),
+						Effect.flatMap((blocks) => {
+							const json = JSON.stringify(blocks);
+							if (!board || json === shown) return Effect.void;
+							shown = json;
+							return slack.update(intern.channel, board, title, blocks);
+						}),
+						Effect.ignore,
+					);
+				const live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
 				const outcome = yield* office
 					.work(intern.conversationId, input, {
 						say: (text) => Effect.runPromise(slack.post(intern.channel, intern.threadTs, text, p).pipe(Effect.ignore)),
@@ -198,6 +226,16 @@ export class Hr extends Context.Service<
 						),
 					);
 				stints.delete(intern.number);
+				yield* Fiber.interrupt(live);
+				const seconds = Math.round((Date.now() - start) / 1000);
+				yield* show(
+					laidOff.has(intern.number)
+						? `Let go after ${seconds}s`
+						: outcome.ok
+							? `Worked for ${seconds}s`
+							: `Stopped after ${seconds}s: ${outcome.reason ?? "something went wrong"}`,
+					true,
+				);
 				yield* fire(intern, start, outcome, yield* Ref.get(handedIn));
 			});
 
@@ -250,7 +288,8 @@ export class Hr extends Context.Service<
 				requester: string,
 				task: string,
 			) {
-				yield* slack.post(event.channel, threadTs, onboarding()).pipe(Effect.ignore);
+				const welcome = onboarding();
+				const desk = yield* slack.post(event.channel, threadTs, welcome).pipe(Effect.orElseSucceed(() => ""));
 				const lines = yield* slack.context(event.channel, event.thread_ts);
 				const persona = newPersona(yield* Ref.updateAndGet(lastNumber, (n) => n + 1));
 				const sprite = spriteName(persona);
@@ -274,6 +313,11 @@ export class Hr extends Context.Service<
 					viewKey: randomUUID().replaceAll("-", ""),
 				};
 				yield* interns.insert(intern);
+				if (desk)
+					yield* slack.update(event.channel, desk, welcome, [
+						{ type: "section", text: { type: "mrkdwn", text: welcome } },
+						watchLink(watchUrl(intern), persona.name),
+					]);
 				yield* Effect.logInfo(`hired ${badge(persona)} in ${sprite}`);
 				yield* slack.post(event.channel, threadTs, hello(persona), persona).pipe(Effect.ignore);
 				yield* shift(intern, assignment(requester, event.text ?? "", task, lines));
@@ -287,7 +331,13 @@ export class Hr extends Context.Service<
 				request: string,
 			) {
 				const p = personaOf(former);
-				yield* slack.post(event.channel, threadTs, `Re-onboarding ${badge(p)}. Please hold.`).pipe(Effect.ignore);
+				const welcome = `Re-onboarding ${badge(p)}. Please hold.`;
+				yield* slack
+					.postBlocks(event.channel, threadTs, welcome, [
+						{ type: "section", text: { type: "mrkdwn", text: welcome } },
+						watchLink(watchUrl(former), p.name),
+					])
+					.pipe(Effect.ignore);
 				// Claim them first, so nobody retires them while their desk is being set up.
 				yield* interns.update(former.number, { status: "working" });
 				const retired = former.status === "retired";
