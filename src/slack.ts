@@ -70,6 +70,14 @@ export class Slack extends Context.Service<
 		confirm(event: MessageEvent): Effect.Effect<boolean>;
 		userName(id: string): Effect.Effect<string>;
 		permalink(channel: string, ts: string): Effect.Effect<string | undefined>;
+		/** Uploads a file into a thread, as the Intern HR bot: Slack doesn't let file uploads take a persona. */
+		upload(
+			channel: string,
+			threadTs: string,
+			filename: string,
+			data: Uint8Array,
+			comment: string,
+		): Effect.Effect<void, SlackError>;
 	}
 >()("interns/Slack") {
 	static readonly layer = Layer.effect(
@@ -209,6 +217,16 @@ export class Slack extends Context.Service<
 						Effect.orElseSucceed(() => false),
 					),
 				userName,
+				upload: (channel, threadTs, filename, data, comment) =>
+					call("files.uploadV2", () =>
+						web.filesUploadV2({
+							channel_id: channel,
+							thread_ts: threadTs,
+							file: Buffer.from(data),
+							filename,
+							initial_comment: comment,
+						}),
+					).pipe(Effect.asVoid),
 				permalink: (channel, ts) =>
 					call("chat.getPermalink", () => web.chat.getPermalink({ channel, message_ts: ts })).pipe(
 						Effect.map((r) => r.permalink),

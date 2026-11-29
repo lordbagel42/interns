@@ -22,6 +22,7 @@
 				"im:history",
 				"chat:write",
 				"chat:write.customize",
+				"files:write",
 				"reactions:write",
 				"users:read"
 			]

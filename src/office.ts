@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
@@ -51,6 +52,8 @@ export type Issue = { readonly title: string; readonly details: string };
 export type Desk = {
 	say(text: string): Promise<void>;
 	handIn(work: HandIn): void;
+	/** Posts a file from the intern's computer in the Slack thread. Rejects with a reason the intern can act on. */
+	share(filename: string, data: Uint8Array, comment: string): Promise<void>;
 	/** Sends a bug report to the maintainers. Resolves to its ID, or undefined when it could not be sent. */
 	report(issue: Issue): Promise<string | undefined>;
 };
@@ -215,10 +218,35 @@ export class Office extends Context.Service<
 				},
 			});
 
+			const shareFile = defineTool({
+				name: "share_file",
+				description:
+					"Post a file from your computer in the Slack thread, such as a screenshot (PNG/JPEG show inline), a short video, a PDF or a log. This is how you show people images: don't upload them to outside hosts. Up to 20 MB. Your shift keeps going afterwards.",
+				parameters: obj({
+					path: str({ description: "Absolute path of the file on your computer, e.g. /home/sprite/root-page.png." }),
+					comment: str({
+						description: "One short line to go with it, in your own voice, e.g. 'here's the home page'.",
+					}),
+				}),
+				execute: async (args, api) => {
+					const reply = (text: string) => ({ output: [{ type: "text" as const, text }] });
+					const desk = desks.get(api.conversationId);
+					if (!desk || !api.env) return reply("Nobody is listening right now; mention the file in your hand-in.");
+					const file = await api.env.readBinaryFile(args.path, context);
+					if (!file.ok) return reply(`Could not read ${args.path}: ${JSON.stringify(file.error)}`);
+					if (file.value.byteLength > 20 * 1024 * 1024)
+						return reply(`${args.path} is over 20 MB; shrink or compress it (e.g. ffmpeg, magick) and try again.`);
+					return desk.share(basename(args.path), file.value, args.comment).then(
+						() => reply("Posted in the thread."),
+						(e: unknown) => reply(`Slack refused the file (${String(e)}). Describe it in your hand-in instead.`),
+					);
+				},
+			});
+
 			const registry = createRegistry();
 			registry.install(CodingTools);
 			registry.install(createSpritesExtension());
-			registry.install(defineExtension({ name: "intern", tools: [say, handIn, reportIssue] }));
+			registry.install(defineExtension({ name: "intern", tools: [say, shareFile, handIn, reportIssue] }));
 
 			const harness = yield* Effect.acquireRelease(
 				Effect.promise(async () =>
