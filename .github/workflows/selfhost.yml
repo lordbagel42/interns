@@ -1,0 +1,94 @@
+# For people who run their own front desk from a fork (SELFHOST.md). It keeps the fork's main in step with the
+# repository it was forked from and deploys it to the fork owner's Fly app.
+#
+# Nothing here runs until the repository variable FLY_APP is set, and never in the upstream repository, which Fly's
+# GitHub integration deploys.
+name: Self-host
+
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+# One deploy at a time; a later one waits for it.
+concurrency:
+  group: selfhost
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  sync:
+    if: vars.FLY_APP != '' && github.repository != 'lordbagel42/interns' && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      # "yes" when this run must deploy: main moved, or someone started the run by hand.
+      deploy: ${{ steps.sync.outputs.deploy }}
+    steps:
+      - id: sync
+        env:
+          # GITHUB_TOKEN may not bring in a change to a workflow file; a personal token in SYNC_TOKEN may.
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+          OWN_TOKEN: ${{ secrets.SYNC_TOKEN != '' }}
+        run: |
+          if ! fork=$(gh api "repos/$GITHUB_REPOSITORY" --jq .fork); then
+            echo "::error::GitHub refused to describe $GITHUB_REPOSITORY. If there is a SYNC_TOKEN secret, it may have expired."
+            exit 1
+          fi
+          # A run started by hand deploys even when main did not move, which is how a failed deploy is tried again.
+          by_hand() {
+            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then echo "deploy=yes" >> "$GITHUB_OUTPUT"; fi
+          }
+          if [ "$fork" != "true" ]; then
+            echo "::notice::$GITHUB_REPOSITORY is not a fork, so there is no upstream to sync with."
+            by_hand
+            exit 0
+          fi
+          if ! answer=$(gh api -X POST "repos/$GITHUB_REPOSITORY/merge-upstream" -f branch=main 2>&1); then
+            echo "$answer"
+            case "$answer" in
+              *workflow*)
+                echo "::error::Upstream changed a workflow file, and GitHub does not let this run's token merge that. Open the fork on GitHub and press Sync fork, or add a SYNC_TOKEN secret: a fine-grained personal access token for this fork with Contents and Workflows set to read and write." ;;
+              *)
+                echo "::error::main could not be synced with upstream. If the fork has commits of its own that conflict, resolve them with Sync fork on GitHub." ;;
+            esac
+            exit 1
+          fi
+          echo "$answer"
+          kind=$(echo "$answer" | jq -r .merge_type)
+          if [ "$kind" = "none" ]; then
+            by_hand
+          elif [ "$OWN_TOKEN" != "true" ]; then
+            echo "deploy=yes" >> "$GITHUB_OUTPUT"
+          fi
+          # Otherwise the merge was a push made with a personal token. That starts this workflow again as a push, and
+          # that run deploys.
+
+  deploy:
+    needs: sync
+    # After a push, or when sync says so. `!cancelled()` lets it run when sync was skipped (a push).
+    if: >-
+      !cancelled() && vars.FLY_APP != '' && github.repository != 'lordbagel42/interns' &&
+      (github.event_name == 'push' || needs.sync.outputs.deploy == 'yes')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: superfly/flyctl-actions/setup-flyctl@v1
+      - env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          FLY_APP: ${{ vars.FLY_APP }}
+          FLY_REGION: ${{ vars.FLY_REGION }}
+        run: |
+          if [ -z "$FLY_API_TOKEN" ]; then
+            echo "::error::The FLY_API_TOKEN secret is not set. Make one with: fly tokens create deploy --app $FLY_APP"
+            exit 1
+          fi
+          flyctl deploy --remote-only --app "$FLY_APP" --ha=false ${FLY_REGION:+--primary-region "$FLY_REGION"}
