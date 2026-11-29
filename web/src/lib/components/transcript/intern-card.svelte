@@ -46,8 +46,8 @@ const outcome = $derived(
 );
 </script>
 
-{#snippet stat(label: string, value: string, mono = false, title = "")}
-	<div class="flex min-w-0 flex-col gap-1">
+{#snippet stat(label: string, value: string, mono = false, title = "", wide = false)}
+	<div class={["flex min-w-0 flex-col gap-1", wide && "col-span-2"]}>
 		<dt class="text-xs text-muted-foreground">{label}</dt>
 		<dd class={["truncate text-sm text-foreground", mono && "font-mono tabular-nums"]} {title}>{value}</dd>
 	</div>
@@ -88,12 +88,18 @@ const outcome = $derived(
 		{/if}
 	</div>
 
-	<dl class="grid grid-cols-2 gap-x-6 gap-y-4 border-t bg-muted/20 px-5 py-4 sm:grid-cols-3 sm:px-6 lg:grid-cols-6">
+	<dl class="grid grid-cols-2 gap-x-6 gap-y-4 border-t bg-muted/20 px-5 py-4 sm:grid-cols-4 sm:px-6">
 		{@render stat("Hired", start ? tod(start) : "—", false, start ? day(start) : "")}
 		{@render stat(working ? "Fired" : intern.status === "retired" ? "Retired" : "Fired", working ? "Not yet" : end ? tod(end) : "—", false, end ? day(end) : "")}
 		{@render stat(working ? "On the clock" : "Worked", start ? clock(end - start) : "—", true)}
 		{@render stat("Tokens", totals.tokens ? compact(totals.tokens) : "—", true)}
+		{@render stat(
+			"Speed",
+			totals.speed === null ? "—" : `${totals.speed.toFixed(1)} tok/s`,
+			true,
+			totals.last === null ? "" : `Output tokens per second of model response time. Last turn: ${totals.last.toFixed(1)} tok/s`,
+		)}
 		{@render stat("Cost", totals.tokens ? money(totals.cost) : "—", true)}
-		{@render stat("Model", totals.models.join(", ") || "—", false, totals.models.join(", "))}
+		{@render stat("Model", totals.models.join(", ") || "—", false, totals.models.join(", "), true)}
 	</dl>
 </Card.Root>

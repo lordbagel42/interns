@@ -1,5 +1,6 @@
 /** The transcript as GET /api/interns/:key returns it. Mirrors src/timeline.ts on the front desk. */
-export type Turn = { model: string; tokens: number; cost: number };
+/** `output` tokens took `durationMs` from the request starting to the response ending. */
+export type Turn = { model: string; tokens: number; cost: number; output?: number; durationMs?: number };
 export type TextStep = { kind: "input" | "thinking" | "text"; id: string; at: number; text: string; turn?: Turn };
 export type ToolStep = {
 	kind: "tool";
@@ -165,18 +166,27 @@ export const runSummary = (steps: Step[]) => {
 	return [head, ...parts, ...tail].join(" · ");
 };
 
-export type Totals = { tokens: number; cost: number; models: string[] };
+/** `speed` is output tokens per second of model response time over every timed turn, `last` the newest turn's. */
+export type Totals = { tokens: number; cost: number; models: string[]; speed: number | null; last: number | null };
 export const totals = (steps: Step[]): Totals => {
 	const models = new Set<string>();
 	let tokens = 0;
 	let cost = 0;
+	let output = 0;
+	let ms = 0;
+	let last: number | null = null;
 	for (const s of steps)
 		if (s.turn) {
 			tokens += s.turn.tokens;
 			cost += s.turn.cost;
 			if (s.turn.model) models.add(s.turn.model.split("/").pop() ?? s.turn.model);
+			if (s.turn.durationMs && s.turn.output !== undefined) {
+				output += s.turn.output;
+				ms += s.turn.durationMs;
+				last = s.turn.output / (s.turn.durationMs / 1000);
+			}
 		}
-	return { tokens, cost, models: [...models] };
+	return { tokens, cost, models: [...models], speed: ms ? output / (ms / 1000) : null, last };
 };
 
 /** Pulls the harness's trailing note, like "[error] Command exited with code 1", off a tool's output. */
