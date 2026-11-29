@@ -79,6 +79,8 @@ export type Desk = {
 	say(text: string): Promise<void>;
 	/** Posts somewhere other than the intern's own thread; resolves to what the intern hears back. */
 	message(to: string, text: string): Promise<string>;
+	/** Deletes one of the intern's own messages, by Slack link or "last"; resolves to what the intern hears back. */
+	unsend(target: string): Promise<string>;
 	handIn(work: HandIn): void;
 	/** Posts a file from the intern's computer in the Slack thread. Rejects with a reason the intern can act on. */
 	share(filename: string, data: Uint8Array, comment: string): Promise<void>;
@@ -231,6 +233,22 @@ export class Office extends Context.Service<
 					const desk = desks.get(api.conversationId);
 					const text = desk
 						? await desk.message(args.to, args.text).catch((e) => `Could not post: ${String(e).slice(0, 200)}`)
+						: "Nobody is listening right now; keep working.";
+					return { output: [{ type: "text", text }] };
+				},
+			});
+
+			const unsend = defineTool({
+				name: "unsend",
+				description:
+					"Delete a message you posted on this shift (with say, message, or as text in your thread): a mistake, a wrong link, a duplicate. You cannot delete anyone else's messages.",
+				parameters: obj({
+					message: str({ description: 'The Slack link to your message, or "last" for your most recent one.' }),
+				}),
+				execute: async (args, api) => {
+					const desk = desks.get(api.conversationId);
+					const text = desk
+						? await desk.unsend(args.message).catch((e) => `Could not delete it: ${String(e).slice(0, 200)}`)
 						: "Nobody is listening right now; keep working.";
 					return { output: [{ type: "text", text }] };
 				},
@@ -650,6 +668,7 @@ export class Office extends Context.Service<
 					tools: [
 						say,
 						message,
+						unsend,
 						emoji,
 						shareFile,
 						handIn,

@@ -299,6 +299,34 @@ export class Hr extends Context.Service<
 				});
 			/** Threads and DMs where an intern posted with the message tool, by channel:ts (or channel:dm), so replies reach them. */
 			const elsewhere = new Map<string, number>();
+			/** Every message each intern posted this process, as channel:ts, oldest first, so they can unsend their own. */
+			const posted = new Map<number, Array<string>>();
+			const remember = (intern: Intern, channel: string, ts: string) => {
+				if (!ts) return;
+				const list = posted.get(intern.number) ?? [];
+				list.push(`${channel}:${ts}`);
+				posted.set(intern.number, list);
+			};
+			/** The unsend tool: deletes one of the intern's own messages, by its Slack link or "last". */
+			const unsend = (intern: Intern, target: string) =>
+				Effect.gen(function* () {
+					const mine = posted.get(intern.number) ?? [];
+					const link = /archives\/([A-Z0-9]+)\/p(\d{10})(\d{6})/.exec(target);
+					const key =
+						target.trim().toLowerCase() === "last"
+							? mine.at(-1)
+							: link
+								? `${link[1]}:${link[2]}.${link[3]}`
+								: undefined;
+					if (!key) return 'Give a Slack link to the message, or "last" for your most recent message.';
+					const index = mine.lastIndexOf(key);
+					if (index < 0) return "That is not a message you posted on this shift, so you cannot delete it.";
+					const [channel, ts] = key.split(":") as [string, string];
+					yield* slack.remove(channel, ts);
+					mine.splice(index, 1);
+					yield* Effect.logInfo(`${badge(personaOf(intern))} unsent ${key}`);
+					return "Deleted.";
+				}).pipe(Effect.catch((e) => Effect.succeed(`Slack did not delete it: ${e.message}`)));
 			/** Messages each intern posted outside their thread this process, to keep one from spamming the workspace. */
 			const sentElsewhere = new Map<number, number>();
 			/** The message tool: posts where `to` points, as the intern, and remembers it so replies come back. */
@@ -320,6 +348,7 @@ export class Hr extends Context.Service<
 					if (channel === intern.channel && threadTs === intern.threadTs) return "That is your own thread. Use say.";
 					const where = yield* slack.send(channel, threadTs, text, personaOf(intern));
 					sentElsewhere.set(intern.number, sent + 1);
+					remember(intern, where.channel, where.ts);
 					elsewhere.set(`${where.channel}:${threadTs ?? where.ts}`, intern.number);
 					if (where.channel.startsWith("D")) elsewhere.set(`${where.channel}:dm`, intern.number);
 					yield* Effect.logInfo(`${badge(personaOf(intern))} posted in ${where.channel}:${threadTs ?? where.ts}`);
@@ -682,6 +711,7 @@ export class Hr extends Context.Service<
 						relayedText.add(text);
 					}).pipe(
 						Effect.andThen(slack.post(intern.channel, intern.threadTs, text, p)),
+						Effect.tap((ts) => Effect.sync(() => remember(intern, intern.channel, ts))),
 						Effect.ignore,
 						Effect.andThen(memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, text)),
 					);
@@ -739,6 +769,7 @@ export class Hr extends Context.Service<
 				const desk: Tools = {
 					say: (text) => inOrder(post(text)),
 					message: (to, text) => Effect.runPromise(postElsewhere(intern, to, text)),
+					unsend: (target) => Effect.runPromise(unsend(intern, target)),
 					// GitHub events arrive like a thread reply would: between tool calls, or in the mailbox once they've handed in.
 					watch: (request) =>
 						Effect.runPromise(

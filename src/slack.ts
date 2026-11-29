@@ -65,6 +65,8 @@ export class Slack extends Context.Service<
 		/** Replaces a message's text and blocks; no blocks leaves plain text. */
 		update(channel: string, ts: string, text: string, blocks?: ReadonlyArray<KnownBlock>): Effect.Effect<void>;
 		react(channel: string, ts: string, name: string): Effect.Effect<void>;
+		/** Deletes a message the bot posted. */
+		remove(channel: string, ts: string): Effect.Effect<void, SlackError>;
 		/** The thread the message is in, or the recent channel history when it is not in a thread, oldest first. */
 		context(channel: string, threadTs: string | undefined, limit?: number): Effect.Effect<ReadonlyArray<ContextLine>>;
 		/**
@@ -253,6 +255,7 @@ export class Slack extends Context.Service<
 						Effect.tapError((e) => Effect.logWarning(`could not update a message: ${e.message}`)),
 						Effect.ignore,
 					),
+				remove: (channel, ts) => call("chat.delete", () => web.chat.delete({ channel, ts })).pipe(Effect.asVoid),
 				react: (channel, ts, name) =>
 					call("reactions.add", () => web.reactions.add({ channel, timestamp: ts, name })).pipe(
 						Effect.asVoid,
