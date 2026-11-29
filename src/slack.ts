@@ -188,7 +188,8 @@ export class Slack extends Context.Service<
 					call("chat.postMessage", () =>
 						web.chat.postMessage({
 							channel,
-							thread_ts: threadTs,
+							// An empty threadTs posts a new top-level message.
+							thread_ts: threadTs || undefined,
 							text,
 							unfurl_links: false,
 							...as(persona),
@@ -198,7 +199,8 @@ export class Slack extends Context.Service<
 					call("chat.postMessage", () =>
 						web.chat.postMessage({
 							channel,
-							thread_ts: threadTs,
+							// An empty threadTs posts a new top-level message.
+							thread_ts: threadTs || undefined,
 							text,
 							blocks: [...blocks],
 							unfurl_links: false,

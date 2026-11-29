@@ -13,8 +13,11 @@ export const Intern = Schema.Struct({
 	school: Schema.String,
 	sprite: Schema.String,
 	conversationId: Schema.Int,
-	/** Retired interns lost their Sprite to make room; their memory and Wall entry stay. */
-	status: Schema.Literals(["working", "fired", "retired"]),
+	/**
+	 * Retired interns lost their Sprite to make room; their memory and Wall entry stay. Promoted ones are long-lived
+	 * employees between check-ins: they keep their desk and HR wakes them to work on their goal.
+	 */
+	status: Schema.Literals(["working", "fired", "retired", "promoted"]),
 	channel: Schema.String,
 	threadTs: Schema.String,
 	requester: Schema.String,
@@ -30,6 +33,12 @@ export const Intern = Schema.Struct({
 	networkPolicy: Schema.NullOr(Schema.String),
 	/** Secret part of the intern's read-only transcript URL. */
 	viewKey: Schema.String,
+	/** A promoted employee's standing goal; null for a plain intern. */
+	goal: Schema.NullOr(Schema.String),
+	/** A promoted employee's rank: regular checks in often and thinks ahead; lead works longer, less often, and manages interns. */
+	rank: Schema.NullOr(Schema.Literals(["regular", "lead"])),
+	/** When HR next wakes a promoted employee for a work session. */
+	nextCheckIn: Schema.NullOr(Schema.Number),
 });
 export type Intern = typeof Intern.Type;
 
@@ -66,6 +75,8 @@ export class Interns extends Context.Service<
 		byViewKey(key: string): Effect.Effect<Option.Option<Intern>>;
 		byName(name: string): Effect.Effect<ReadonlyArray<Intern>>;
 		readonly working: Effect.Effect<ReadonlyArray<Intern>>;
+		/** Promoted employees between check-ins, the one due soonest first. */
+		readonly promoted: Effect.Effect<ReadonlyArray<Intern>>;
 		/** Fired interns still on a Sprite of their own from before desks existed. */
 		readonly legacyFired: Effect.Effect<ReadonlyArray<Intern>>;
 		readonly desks: Effect.Effect<ReadonlyArray<Desk>>;
@@ -105,6 +116,7 @@ export class Interns extends Context.Service<
 				byViewKey: (key) => one(sql`SELECT * FROM interns WHERE viewKey = ${key}`),
 				byName: (name) => rows(sql`SELECT * FROM interns WHERE lower(name) = lower(${name}) ORDER BY hiredAt DESC`),
 				working: rows(sql`SELECT * FROM interns WHERE status = 'working'`),
+				promoted: rows(sql`SELECT * FROM interns WHERE status = 'promoted' ORDER BY nextCheckIn`),
 				legacyFired: rows(
 					sql`SELECT * FROM interns WHERE status = 'fired' AND sprite NOT LIKE 'intern-desk-%' ORDER BY firedAt ASC`,
 				),
@@ -181,6 +193,12 @@ const Migrations = SqliteMigrator.layer({
 			const sql = yield* SqlClient.SqlClient;
 			// Each OpenUI card's program and $state, by "channel:ts", so its buttons keep working across restarts.
 			yield* sql`CREATE TABLE cards (id TEXT PRIMARY KEY, source TEXT NOT NULL, state TEXT NOT NULL)`;
+		}),
+		"0006_promotions": Effect.gen(function* () {
+			const sql = yield* SqlClient.SqlClient;
+			yield* sql`ALTER TABLE interns ADD COLUMN goal TEXT`;
+			yield* sql`ALTER TABLE interns ADD COLUMN rank TEXT`;
+			yield* sql`ALTER TABLE interns ADD COLUMN nextCheckIn INTEGER`;
 		}),
 	}),
 });

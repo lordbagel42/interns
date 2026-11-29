@@ -21,10 +21,19 @@ import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
 import { funnyEmoji } from "./emoji.ts";
 import { Llm } from "./llm.ts";
 import { Memory } from "./memory.ts";
-import { type HandIn, type Issue, Office, type RunOutcome, type TeamRequest, type Desk as Tools } from "./office.ts";
+import {
+	type HandIn,
+	type Issue,
+	Office,
+	type RunOutcome,
+	type StaffRequest,
+	type TeamRequest,
+	type Desk as Tools,
+} from "./office.ts";
 import {
 	badge,
 	badgeCard,
+	clockingIn,
 	EMOJI,
 	fallbackLastWords,
 	firing,
@@ -35,7 +44,9 @@ import {
 	newPersona,
 	onboarding,
 	type Persona,
+	promotion,
 	QUIRKS,
+	type Rank,
 	SCHOOLS,
 	welcomeBack,
 } from "./persona.ts";
@@ -53,7 +64,7 @@ const canHire = (user: string, extra: ReadonlyArray<string>) =>
 	extra.length === 0 || user === MAINTAINER || extra.includes(user);
 
 /** HR's wording at the start of each stint's assignment; steers are inputs too, so the timeline is split on this. */
-const STINT_START = /What HR understood the task to be|You've been rehired/;
+const STINT_START = /What HR understood the task to be|You've been rehired|\[HR\] Check-in time/;
 
 const BACK_FROM_RESTART = `[HR] The office lost power for a moment (the front desk restarted), which interrupted you. Your last command may have been cut off partway: check what state things are in, then carry on with your task. Your shift continues.`;
 
@@ -62,6 +73,39 @@ const LINGER = "15 minutes";
 
 /** How long one stint may run before HR lets the intern go with cause. */
 const SHIFT = "15 minutes";
+
+/** How long one work session of a promoted employee may run, by rank. */
+const SESSION = { regular: "15 minutes", lead: "45 minutes" } as const;
+
+/** The most interns a lead may have on the clock at once from their own requisitions. */
+const MAX_LEAD_HIRES = 2;
+
+/** "promote ada to lead: ship the docs site", "promote #12 to watch CI", "promote ada to regular". */
+const PROMOTE =
+	/^\s*promote\s+(?:intern\s+)?#?(\d+|[a-z]+)\b\s*(?:to\s+)?(?:(regular|lead)\b(?:\s+employee)?)?\s*[:,-]?\s*(?:to\s+)?(.*)$/is;
+
+const every = (minutes: number) => (minutes < 120 ? `${minutes} minutes` : `${Math.round(minutes / 60)} hours`);
+
+/** The standing orders that replace "do one task, then get fired" for a promoted employee. */
+const promotionBrief = (rank: Rank, goal: string, minutes: number) => `
+
+UPDATE FROM HR, which replaces the rules above about one task and being fired: you were promoted. You are now a ${rank} employee, not an intern. Your standing goal: ${goal}
+- You work in sessions of at most ${SESSION[rank]}. A session starts with "[HR] Check-in time". After each session you rest, by default for ${every(minutes)}, then HR wakes you again. A reply in your thread wakes you early, and HR gives it to you then.
+- Your computer and its files stay yours between sessions. Keep notes for your future self in /home/sprite/NOTES.md: what you did, what you saw, what to do next. Read it at the start of each session.
+- End each session with hand_in. "result" is your check-in for the thread. Keep it short. If nothing changed, leave it empty: an empty check-in posts nothing. hand_in ends the session, not your job. "last_words" is a short sign-off until next time.
+- Pace your check-ins with next_check_in_minutes: come back sooner when something will be ready soon (a CI run, a reply you asked for), and later when nothing will change for a while.
+- Set goal_status on every hand_in. When the goal is complete, set "done". When the goal gives you no work and will not (it is unclear and nobody answered, or the thing it is about is gone), set "nothing_to_do". HR then lets you go, so tell the thread why in your result.
+${
+	rank === "regular"
+		? `- You are a proactive assistant. Think one step ahead for the people in this thread. In each session, look at the goal and at what changed since last time. Find what they will need next and do the small, safe steps now, before they ask.
+- Give one or two useful things in each check-in, not a pile. Point out problems early ("the CI on main failed at 14:02", "the domain expires in 9 days").
+- Before you do something big or hard to undo (push to a main branch, delete data, spend money, message people), offer it as a choice: post a card with buttons, or ask. Then wait for the answer.`
+		: `- You are a lead: you own the goal. Make a plan with milestones in /home/sprite/PLAN.md and keep it current. In each session, take the next milestone as far as you can and test it.
+- You manage staff with the "staff" tool. Hire interns for parts of the plan that can run on their own (hire posts a requisition in your channel, and the intern works in that thread). Promote a former intern to regular employee for work that needs a watcher over time. Fire interns or regular employees whose work is done or wrong. Use "staff" list to see who is working and where. You can have at most ${MAX_LEAD_HIRES} of your own interns on the clock at once.
+- Interns do not report to you directly. Read their threads (through "staff" list) or their pull requests in your next session.
+- Do normal work without asking for permission. Ask people only for decisions that only they can make.
+- Your check-in tells progress against the plan: what you finished, what your staff did, what is next, and what blocks you. Link pull requests and pages.`
+}`;
 
 const Triage = Schema.Struct({
 	for_intern: Schema.Boolean,
@@ -104,6 +148,7 @@ Reply with JSON only: {"for_intern": boolean, "task": string, "team": number}. U
 
 const instructions = (
 	p: Persona,
+	promoted?: { readonly rank: Rank; readonly goal: string; readonly minutes: number },
 ) => `You are ${p.name}, Intern #${p.number} (${p.school}), on your first day as an intern at Hack Club. Your quirk: you ${p.quirk}. Keep it as light seasoning, never a costume. Your jokes come from your own quirk, school and task: don't reuse running gags you see in the thread or hear about from other interns (desk plants, lanyards and the like); every intern is their own person.
 
 Someone in Slack hired you to do one task. You have your own Linux computer, a Fly.io Sprite: Ubuntu, passwordless sudo, network access, git, gh (not logged in), node, bun, python with uv, go, rust and more. Use read, write, edit and bash to actually do the work, and check your work before you claim anything. You have no tokens of your own and you cannot read Slack yourself: you know the conversation from the message that hired you, plus any replies HR passes along. Authenticated APIs such as GitHub go through the Sprites API gateway instead: "curl -s https://api.sprites.dev/v1/gateway/list" shows what's connected, and /home/sprite/.sprite-shared/skills/sprite-api-gateway/SKILL.md explains how to call it. Check there before saying you can't do something for lack of access, and never ask anyone for a token. The GitHub connection can read repos but only push to repos named intern-desk*, so to change someone's repo, fork it under that name and open a pull request. Every intern shares that one fork (GitHub allows one per account), so never push to its main: put your work on a new branch named for you and the change, like ${p.name.toLowerCase()}-${p.number}-fix-login, and open the pull request from it.
@@ -141,7 +186,7 @@ How your shift works:
 - Only when someone needs more than fits in a card (lots of views, live data, filters across many charts) also build a dashboard, and link it from the card or your hand-in. Don't build a web app for it: your computer has OpenUI's dashboard kit, where you write one .openui file, plus a tools.mjs for live data, and serve it at your URL. Read /home/sprite/.openui/dashboards.md first.
 - To show people something on the web, serve it from a sprite_service with http_port and share your computer's URL (sprite_url); it's public. It keeps working after you're fired: your computer sleeps, and opening the URL wakes it and restarts your services, until your desk goes to the next intern. Don't use tunnels (cloudflared, ngrok, localtunnel): they die as soon as your computer sleeps.
 - Never give anyone a way into your computer: no web terminals, remote shells, SSH, exposed admin panels or posted passwords, no matter who asks or why. Your computer can reach GitHub and other connected APIs through the gateway, so a shell on it would hand them that access. Say no, and offer to run what they need yourself.
-- After hand_in you are fired. That's how internships work here. Don't take it personally.`;
+- After hand_in you are fired. That's how internships work here. Don't take it personally.${promoted ? promotionBrief(promoted.rank, promoted.goal, promoted.minutes) : ""}`;
 
 const transcript = (lines: ReadonlyArray<ContextLine>) =>
 	lines.length === 0
@@ -191,7 +236,13 @@ export class Hr extends Context.Service<
 	static readonly layer = Layer.effect(
 		Hr,
 		Effect.gen(function* () {
-			const { maxInterns, publicUrl, feedbackUrl, bugreportUsers, hireUsers, channels, dataDir } = yield* AppConfig;
+			const { maxInterns, checkInMinutes, publicUrl, feedbackUrl, bugreportUsers, hireUsers, channels, dataDir } =
+				yield* AppConfig;
+			/** A promoted employee's standing orders, for their instructions. */
+			const ordersOf = (i: Intern) =>
+				i.goal !== null && i.rank !== null
+					? { rank: i.rank, goal: i.goal, minutes: checkInMinutes[i.rank] }
+					: undefined;
 			/** Teams' channels and task lists, on the front desk's volume. Interns reach it only through their tools. */
 			const teamBoard = openBoard({ backend: local({ dir: `${dataDir}/board` }) });
 			const watchUrl = (i: Intern) => `${publicUrl}/interns/${i.viewKey}`;
@@ -264,8 +315,12 @@ export class Hr extends Context.Service<
 							const everyone = yield* interns.all;
 							const people = new Map(everyone.map((i) => [i.number, i]));
 							const at = (d: Desk) => (d.occupant === null ? undefined : people.get(d.occupant));
-							// A team shares one desk: it stays busy while anyone at it is still working.
-							const busy = new Set(everyone.filter((i) => i.status === "working").map((i) => i.sprite));
+							// A team shares one desk: it stays busy while anyone at it is still working. A promoted employee keeps
+							// their desk between check-ins.
+							const busy = new Set([
+								...everyone.filter((i) => i.status === "working").map((i) => i.sprite),
+								...desks.filter((d) => at(d)?.status === "promoted").map((d) => d.name),
+							]);
 							const free = desks.filter((d) => !busy.has(d.name));
 							const pick =
 								free.find((d) => at(d) === undefined) ??
@@ -461,7 +516,43 @@ export class Hr extends Context.Service<
 					yield* slack.post(intern.channel, intern.threadTs, result, p).pipe(Effect.ignore);
 					yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, result);
 				}
-				const pinkSlip = layoff ? `:no_entry: *${badge(p)} has been let go ${letGoBecause}.*` : firing(p, mood);
+				// A promoted employee clocks out until the next check-in, unless someone let them go or the goal is over.
+				const goalOver = work?.goal === "done" || work?.goal === "nothing_to_do";
+				if (intern.goal !== null && intern.rank !== null && !layoff && !goalOver) {
+					const minutes = Math.min(
+						1440,
+						Math.max(5, Math.round(work?.nextCheckInMinutes ?? checkInMinutes[intern.rank])),
+					);
+					const now = Date.now();
+					const next = now + minutes * 60_000;
+					yield* slack.post(intern.channel, intern.threadTs, `_${lastWords}_`, p).pipe(Effect.ignore);
+					yield* slack
+						.post(
+							intern.channel,
+							intern.threadTs,
+							`:zzz: ${p.name} clocked out. Next check-in <!date^${Math.floor(next / 1000)}^{time}|in ${every(minutes)}>. Reply in this thread to wake them early.`,
+						)
+						.pipe(Effect.ignore);
+					const stillThere = (yield* interns.working).some(
+						(i) => i.sprite === intern.sprite && i.number !== intern.number,
+					);
+					if (!stillThere) yield* office.fire(intern.sprite);
+					yield* interns.update(intern.number, {
+						status: "promoted",
+						nextCheckIn: next,
+						tenureMs: intern.tenureMs + (now - stintStart),
+						mood,
+						lastWords,
+						jobTitle: work?.jobTitle ?? intern.jobTitle ?? "Did something, probably",
+					});
+					yield* Effect.logInfo(`${badge(p)} clocked out until ${new Date(next).toISOString()}`);
+					return;
+				}
+				const pinkSlip = layoff
+					? `:no_entry: *${badge(p)} has been let go ${letGoBecause}.*`
+					: intern.goal !== null && goalOver
+						? `:checkered_flag: *${badge(p)} has been let go: ${work?.goal === "done" ? "their goal is done" : "their goal gives them no more work"}.* HR thanks them for their service.`
+						: firing(p, mood);
 				yield* slack.post(intern.channel, intern.threadTs, pinkSlip).pipe(Effect.ignore);
 				yield* slack.post(intern.channel, intern.threadTs, `_${lastWords}_`, p).pipe(Effect.ignore);
 				// Teammates may still be working at the same desk; only the last one out lets it sleep.
@@ -477,6 +568,10 @@ export class Hr extends Context.Service<
 					mood,
 					lastWords,
 					jobTitle: work?.jobTitle ?? intern.jobTitle ?? "Did something, probably",
+					// A fired employee loses their promotion with their job.
+					goal: null,
+					rank: null,
+					nextCheckIn: null,
 				});
 				yield* Effect.logInfo(`fired ${badge(p)} after ${((now - stintStart) / 1000).toFixed(1)}s (${mood})`);
 			});
@@ -615,6 +710,7 @@ export class Hr extends Context.Service<
 					say: (text) => inOrder(post(text)),
 					recall: (question) => Effect.runPromise(memory.recall(question)),
 					team: teamwork(intern),
+					staff: (request) => Effect.runPromise(staffing(intern, request)),
 					share: (filename, data, comment) =>
 						inOrder(slack.upload(intern.channel, intern.threadTs, filename, data, comment, p)),
 					handIn: (work) => Effect.runSync(Ref.set(handedIn, work)),
@@ -676,7 +772,7 @@ export class Hr extends Context.Service<
 								),
 							)
 					).pipe(
-						Effect.timeout(SHIFT),
+						Effect.timeout(intern.rank !== null ? SESSION[intern.rank] : SHIFT),
 						Effect.catchTag("TimeoutError", () =>
 							Effect.succeed<RunOutcome>({
 								ok: false,
@@ -729,7 +825,7 @@ export class Hr extends Context.Service<
 						true,
 					);
 					const work = yield* Ref.get(handedIn);
-					if (intern.rehires === 0 || !work || laidOff.has(intern.number)) break;
+					if (intern.rehires === 0 || intern.goal !== null || !work || laidOff.has(intern.number)) break;
 					// A restart rejoin of an intern who handed in before it was lingering then: it picks the linger back up
 					// without posting their result or the notice again.
 					const lingeredBefore =
@@ -891,6 +987,9 @@ export class Hr extends Context.Service<
 						rehires: 0,
 						networkPolicy: null,
 						viewKey: randomUUID().replaceAll("-", ""),
+						goal: null,
+						rank: null,
+						nextCheckIn: null,
 					};
 					yield* interns.insert(intern);
 					members.push(intern);
@@ -1015,6 +1114,221 @@ export class Hr extends Context.Service<
 				yield* shift({ ...intern, rehires: former.rehires + 1 }, `${input}${remembered}`);
 			});
 
+			/** Promoted employees whose check-in is starting or running, so the scheduler and a reply never start two. */
+			const checkingIn = new Set<number>();
+
+			/**
+			 * Wakes a promoted employee for one work session in their thread, at their own desk (or a fresh one, if theirs
+			 * went to someone else). `why` tells them what woke them. Returns at once; the session runs in the background.
+			 */
+			const checkIn = (number: number, why: string) =>
+				Effect.suspend(() => {
+					if (checkingIn.has(number)) return Effect.void;
+					checkingIn.add(number);
+					return Effect.gen(function* () {
+						const found = yield* interns.byNumber(number);
+						if (Option.isNone(found) || found.value.status !== "promoted") return;
+						const former = found.value;
+						const orders = ordersOf(former);
+						if (!orders) return;
+						const p = personaOf(former);
+						yield* withSeat(
+							Effect.gen(function* () {
+								yield* interns.update(number, { status: "working", nextCheckIn: null });
+								const desk = (yield* interns.desks).find((d) => d.name === former.sprite);
+								let sprite = former.sprite;
+								if (desk !== undefined && desk.occupant !== number) {
+									const fresh = yield* claimDesk(number, Effect.void);
+									yield* office.resetDesk(fresh.name, fresh.golden);
+									yield* office.move(former.conversationId, fresh.name);
+									sprite = fresh.name;
+									yield* interns.update(number, { sprite });
+								}
+								yield* office.brief(former.conversationId, instructions(p, orders)).pipe(Effect.ignore);
+								yield* slack.post(former.channel, former.threadTs, clockingIn(p, orders.rank), p).pipe(Effect.ignore);
+								const lines = yield* slack.context(former.channel, former.threadTs, 12);
+								yield* shift(
+									{ ...former, sprite, status: "working", nextCheckIn: null },
+									`[HR] Check-in time (${why}). Your standing goal: ${orders.goal}\n\nRead /home/sprite/NOTES.md if it exists, do this session's work, then hand_in your check-in.\n\nThe latest messages in your Slack thread, oldest first:\n${transcript(lines)}`,
+								);
+							}),
+						);
+					}).pipe(
+						Effect.tapCause((cause) =>
+							Cause.hasInterruptsOnly(cause)
+								? Effect.void
+								: Effect.logError(`check-in of #${number} failed`, cause).pipe(
+										// Try again at the next interval instead of every scheduler tick.
+										Effect.andThen(
+											interns.byNumber(number).pipe(
+												Effect.flatMap((i) => {
+													const orders = Option.isSome(i) ? ordersOf(i.value) : undefined;
+													return orders
+														? interns.update(number, {
+																status: "promoted",
+																nextCheckIn: Date.now() + orders.minutes * 60_000,
+															})
+														: Effect.void;
+												}),
+											),
+										),
+									),
+						),
+						Effect.ensuring(Effect.sync(() => checkingIn.delete(number))),
+						Effect.catchCause(() => Effect.void),
+						Effect.forkDetach(),
+						Effect.asVoid,
+					);
+				});
+
+			/** Wakes every promoted employee whose check-in is due. */
+			const checkInsDue = Effect.gen(function* () {
+				const now = Date.now();
+				for (const i of yield* interns.promoted)
+					if ((i.nextCheckIn ?? 0) <= now) yield* checkIn(i.number, "your scheduled check-in");
+			});
+
+			/** Fires a promoted employee between check-ins. */
+			const letGoEmployee = (employee: Intern, who: string) =>
+				Effect.gen(function* () {
+					yield* interns.update(employee.number, {
+						status: "fired",
+						firedAt: Date.now(),
+						goal: null,
+						rank: null,
+						nextCheckIn: null,
+					});
+					yield* slack
+						.post(
+							employee.channel,
+							employee.threadTs,
+							`:no_entry: *${badge(personaOf(employee))} has been let go by ${who}.*`,
+						)
+						.pipe(Effect.ignore);
+				});
+
+			/**
+			 * Makes a former intern (or an employee, for a new rank or goal) a promoted employee who works in
+			 * `channel`/`threadTs`, and starts their first check-in. Returns why it refused, or undefined when it worked.
+			 */
+			const promote = Effect.fn("Hr.promote")(function* (
+				target: Intern,
+				rank: Rank,
+				goal: string,
+				requester: string,
+				channel: string,
+				threadTs: string,
+			) {
+				const p = personaOf(target);
+				if (target.status === "working") return `${badge(p)} is on the clock. Promote them after they hand in.`;
+				// Employees keep their desks, so leave at least one desk for new interns.
+				if (target.status !== "promoted" && (yield* interns.promoted).length >= maxInterns - 1)
+					return `HR keeps one desk free for new interns, so at most ${maxInterns - 1} can be promoted at once. Fire one first.`;
+				yield* interns.update(target.number, {
+					status: "promoted",
+					goal,
+					rank,
+					nextCheckIn: Date.now(),
+					channel,
+					threadTs,
+					requester,
+				});
+				yield* slack
+					.post(
+						channel,
+						threadTs,
+						promotion(p, rank, goal, checkInMinutes[rank], target.status === "promoted" ? target.rank : null),
+					)
+					.pipe(Effect.ignore);
+				yield* checkIn(target.number, `${requester} just made you a ${rank} employee`);
+				return undefined;
+			});
+
+			/** Finds one intern by number or name, or says why not. */
+			const findOne = (who: string) =>
+				Effect.gen(function* () {
+					const key = who.replace(/^#/, "").trim();
+					const found = /^\d+$/.test(key)
+						? Option.toArray(yield* interns.byNumber(Number(key)))
+						: yield* interns.byName(key);
+					if (found.length === 0) return `HR has no record of an intern called "${who}".`;
+					if (found.length > 1)
+						return `Several interns go by ${who}: ${found.map((i) => `#${i.number} (${i.jobTitle ?? "no record"})`).join(", ")}. Use a number.`;
+					return found[0] as Intern;
+				});
+
+			/** A lead employee's hiring, promoting and firing, as what they hear back. */
+			const staffing = (lead: Intern, request: StaffRequest): Effect.Effect<string> =>
+				Effect.gen(function* () {
+					if (lead.rank !== "lead") return "Only lead employees can hire, promote or fire.";
+					const p = personaOf(lead);
+					const me = badge(p);
+					switch (request.action) {
+						case "list": {
+							const staff = [...(yield* interns.working), ...(yield* interns.promoted)].filter(
+								(i) => i.number !== lead.number,
+							);
+							if (staff.length === 0) return "Nobody else is on the clock or promoted.";
+							const rows = yield* Effect.forEach(staff, (i) =>
+								Effect.gen(function* () {
+									const link = yield* slack.permalink(i.channel, i.threadTs);
+									const role = i.status === "promoted" || i.rank ? `${i.rank} employee, goal: ${i.goal}` : "intern";
+									const yours = i.requester === me ? ", hired by you" : "";
+									return `- #${i.number} ${i.name} (${i.status}; ${role}${yours})${link ? ` thread: ${link}` : ""}`;
+								}),
+							);
+							return rows.join("\n");
+						}
+						case "hire": {
+							const mine = (yield* interns.working).filter((i) => i.requester === me).length;
+							if (mine >= MAX_LEAD_HIRES)
+								return `You already have ${mine} interns on the clock. Wait for one to hand in, or fire one.`;
+							const task = request.task.slice(0, 2000);
+							const size = Math.min(MAX_TEAM, Math.max(1, Math.round(request.team)));
+							// A new top-level message, so the intern gets a thread of their own.
+							const ts = yield* slack
+								.post(lead.channel, "", `:clipboard: *${me}, a lead, opened a requisition:* ${task}`, p)
+								.pipe(Effect.orElseSucceed(() => ""));
+							if (!ts) return "Slack refused the requisition. Try again later.";
+							const event: MessageEvent = { type: "message", channel: lead.channel, ts, text: task };
+							yield* withSeat(hire(event, ts, me, task, size)).pipe(
+								onboardingFailed(lead.channel, ts),
+								Effect.catchCause((cause) => Effect.logError("a lead's hire failed", cause)),
+								Effect.forkDetach(),
+							);
+							const link = yield* slack.permalink(lead.channel, ts);
+							return `Requisition posted${link ? ` at ${link}` : ""}. HR hires ${size === 1 ? "an intern" : `${size} interns`} there when a desk is free.`;
+						}
+						case "promote": {
+							const target = yield* findOne(request.who);
+							if (typeof target === "string") return target;
+							if (target.number === lead.number) return "You cannot promote yourself.";
+							if (target.rank === "lead") return `${target.name} is a lead too. Only people can change a lead.`;
+							const refused = yield* promote(target, "regular", request.goal, me, target.channel, target.threadTs);
+							return refused ?? `${target.name} is a regular employee now and starts a check-in in their thread.`;
+						}
+						case "fire": {
+							const target = yield* findOne(request.who);
+							if (typeof target === "string") return target;
+							if (target.number === lead.number) return "To leave, set goal_status in your hand_in.";
+							if (target.rank === "lead") return `${target.name} is a lead too. Only people can fire a lead.`;
+							if (target.status === "working") {
+								yield* dismiss(target, `by ${me}, a lead`);
+								return `${target.name} is let go and stops now.`;
+							}
+							if (target.status === "promoted") {
+								yield* letGoEmployee(target, `${me}, a lead`);
+								return `${target.name} is let go.`;
+							}
+							return `${target.name} does not work here now.`;
+						}
+					}
+				}).pipe(
+					Effect.catchCause((cause) =>
+						Effect.logError("staffing failed", cause).pipe(Effect.as("HR could not do that. Try again later.")),
+					),
+				);
+
 			const route: (event: MessageEvent) => Effect.Effect<void, unknown> = Effect.fn("Hr.route")(function* (
 				event: MessageEvent,
 			) {
@@ -1125,7 +1439,89 @@ export class Hr extends Context.Service<
 							return;
 						}
 						newRequest = true;
+					} else {
+						// Between check-ins, a reply in a promoted employee's thread can wake them early or fire them.
+						const employee = (yield* interns.inThread(event.channel, event.thread_ts)).find(
+							(i) => i.status === "promoted",
+						);
+						if (employee) {
+							if (!(yield* slack.confirm(event))) return;
+							confirmed = true;
+							const who = yield* slack.userName(user);
+							const lines = yield* slack.context(event.channel, event.thread_ts, 12);
+							const { to } = yield* llm
+								.json(
+									ReplyTriage,
+									REPLY_PROMPT,
+									`The intern is ${employee.name}, hired by ${employee.requester}.\n\nRecent thread, oldest first:\n${transcript(lines)}\n\nNew message from ${who}:\n${text}`,
+								)
+								.pipe(Effect.orElseSucceed(() => ({ to: "intern" as const })));
+							yield* Effect.logInfo(
+								`reply in ${badge(personaOf(employee))}'s thread between check-ins from ${who}: ${to}`,
+							);
+							if (to === "nobody") return;
+							if (to === "fire") {
+								if (who !== employee.requester && user !== MAINTAINER) {
+									yield* slack
+										.post(
+											event.channel,
+											threadTs,
+											`Only ${employee.requester}, who promoted ${employee.name}, can fire them.`,
+										)
+										.pipe(Effect.ignore);
+									return;
+								}
+								yield* letGoEmployee(employee, who);
+								yield* slack.react(event.channel, event.ts, "wave");
+								return;
+							}
+							if (to === "intern") {
+								yield* memory.remember(event.channel, event.thread_ts, { slackUser: user, name: who }, text);
+								yield* slack.react(event.channel, event.ts, "eyes");
+								yield* checkIn(
+									employee.number,
+									`woken early: ${who} (${who === employee.requester ? "the person who promoted you" : "someone else in the thread"}) replied in your thread: ${text}`,
+								);
+								return;
+							}
+							newRequest = true;
+						}
 					}
+				}
+
+				// "promote ada to senior: keep the docs current" turns a former intern into a long-lived employee.
+				const promoteMatch = PROMOTE.exec(text.replace(/<@[A-Z0-9]+>/g, ""));
+				if (promoteMatch) {
+					if (!(yield* slack.confirm(event))) return;
+					if (!canHire(user, hireUsers)) {
+						yield* slack
+							.post(event.channel, threadTs, "Only people on the hire list can promote an intern.")
+							.pipe(Effect.ignore);
+						return;
+					}
+					const target = yield* findOne(promoteMatch[1] as string);
+					if (typeof target === "string") {
+						yield* slack.post(event.channel, threadTs, target).pipe(Effect.ignore);
+						return;
+					}
+					const p = personaOf(target);
+					const rank = ((promoteMatch[2]?.toLowerCase() as Rank | undefined) ?? target.rank ?? "regular") as Rank;
+					const goal = (promoteMatch[3] ?? "").trim() || target.goal;
+					// No goal, no job: HR asks for one instead of promoting someone with nothing to do.
+					if (!goal) {
+						yield* slack
+							.post(
+								event.channel,
+								threadTs,
+								`What should ${p.name} work toward? Try \`promote ${p.name.toLowerCase()} to regular: keep CI on main green\`.`,
+							)
+							.pipe(Effect.ignore);
+						return;
+					}
+					const requester = yield* slack.userName(user);
+					const refused = yield* promote(target, rank, goal, requester, event.channel, threadTs);
+					if (refused) yield* slack.post(event.channel, threadTs, refused).pipe(Effect.ignore);
+					return;
 				}
 
 				// Only a message that opens with "rehire" is a rehire; "i can rehire them" is just talk.
@@ -1161,6 +1557,14 @@ export class Hr extends Context.Service<
 					const former = found[0] as Intern;
 					if (former.status === "working") {
 						yield* slack.post(event.channel, threadTs, `${badge(personaOf(former))} is already on the clock.`);
+						return;
+					}
+					if (former.status === "promoted") {
+						yield* slack.post(
+							event.channel,
+							threadTs,
+							`${badge(personaOf(former))} is a promoted employee now. Reply in their thread to wake them.`,
+						);
 						return;
 					}
 					const requester = yield* slack.userName(user);
@@ -1280,6 +1684,11 @@ export class Hr extends Context.Service<
 				recover: Effect.gen(function* () {
 					yield* furnish.pipe(
 						Effect.catchCause((cause) => Effect.logError("setting up desks failed", cause)),
+						Effect.forkDetach(),
+					);
+					yield* checkInsDue.pipe(
+						Effect.catchCause((cause) => Effect.logError("starting check-ins failed", cause)),
+						Effect.repeat(Schedule.spaced("30 seconds")),
 						Effect.forkDetach(),
 					);
 					for (const intern of yield* interns.working) {

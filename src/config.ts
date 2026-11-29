@@ -35,6 +35,8 @@ export class AppConfig extends Context.Service<
 		/** Always "auto": Nexus picks the model. */
 		readonly llmModel: string;
 		readonly maxInterns: number;
+		/** Default minutes of rest between a promoted employee's work sessions, by rank; an employee may pick its own. */
+		readonly checkInMinutes: { readonly regular: number; readonly lead: number };
 		/** Amp webhook that interns' bug reports go to; reports are refused without it. */
 		readonly feedbackUrl: Option.Option<Redacted.Redacted>;
 		/** Extra Slack user IDs, besides raygen, allowed to file a BUGREPORT in an intern's thread. */
@@ -71,6 +73,10 @@ export const AppConfigLive = Layer.effect(
 			llmModel: yield* Config.String("LLM_MODEL").pipe(Config.withDefault("auto")),
 			// Matches the Sprites Free plan's 3 Sprites, so working interns alone never fill every desk.
 			maxInterns: yield* Config.Int("MAX_INTERNS").pipe(Config.withDefault(3)),
+			checkInMinutes: {
+				regular: yield* Config.Int("REGULAR_CHECK_IN_MINUTES").pipe(Config.withDefault(30)),
+				lead: yield* Config.Int("LEAD_CHECK_IN_MINUTES").pipe(Config.withDefault(180)),
+			},
 			feedbackUrl: yield* Config.option(Config.Redacted("INTERN_FEEDBACK_URL")),
 			hireUsers: yield* Config.String("HIRE_USERS").pipe(Config.withDefault(HIRE_USERS_DEFAULT), Config.map(idList)),
 			channels: yield* Config.String("CHANNELS").pipe(Config.withDefault(CHANNELS_DEFAULT), Config.map(idList)),
