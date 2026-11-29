@@ -3,7 +3,19 @@ import { Context, Effect, Layer, Option, Redacted } from "effect";
 import { AppConfig } from "./config.ts";
 
 /** Who said something in an intern's thread: a person in Slack, or the intern. */
-export type Speaker = { readonly slackUser: string; readonly name: string } | { readonly intern: number };
+export type Speaker =
+	| { readonly slackUser: string; readonly name: string }
+	| { readonly intern: number; readonly name: string };
+
+/** A Honcho peer ID from a name: "raygen", "miles", "ines-garcia". Honcho IDs take letters, digits, - and _ only. */
+const peerId = (name: string) =>
+	name
+		.normalize("NFKD")
+		.replace(/[\u0300-\u036f]/g, "")
+		.toLowerCase()
+		.replace(/[^a-z0-9_-]+/g, "-")
+		.replace(/^-+|-+$/g, "")
+		.slice(0, 100);
 
 /**
  * What HR remembers across internships, in Honcho: the requests people make, their replies to interns, and what the
@@ -32,8 +44,11 @@ export class Memory extends Context.Service<
 			const peerOf = (from: Speaker) =>
 				"intern" in from
 					? // Interns are throwaway; only the people they work for are worth getting to know.
-						client.peer(`intern-${from.intern}`, { configuration: { observeMe: false } })
-					: client.peer(`slack-${from.slackUser}`, { metadata: { name: from.name } });
+						client.peer(peerId(from.name) || `intern-${from.intern}`, {
+							metadata: { intern: from.intern },
+							configuration: { observeMe: false },
+						})
+					: client.peer(peerId(from.name) || `slack-${from.slackUser}`, { metadata: { slackUser: from.slackUser } });
 			return Memory.of({
 				remember: (channel, threadTs, from, text) =>
 					Effect.tryPromise(async () => {

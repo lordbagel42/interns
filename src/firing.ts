@@ -54,7 +54,7 @@ export const makeFiring = (hr: {
 				yield* roster(intern, `:no_entry: ${badge(p)} is done. _${lastWords}_`);
 			} else if (!resultPosted && result.trim() && !relayedText.has(result)) {
 				yield* slack.post(intern.channel, intern.threadTs, result, p).pipe(Effect.ignore);
-				yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, result);
+				yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number, name: intern.name }, result);
 			}
 			if (!isTeammate(intern)) {
 				const pinkSlip = layoff ? `:no_entry: *${badge(p)} has been let go ${letGoBecause}.*` : firing(p, mood);

@@ -167,7 +167,9 @@ export class Hr extends Context.Service<
 						Effect.andThen(slack.post(intern.channel, intern.threadTs, text, p)),
 						Effect.tap((ts) => Effect.sync(() => remember(intern, intern.channel, ts))),
 						Effect.ignore,
-						Effect.andThen(memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, text)),
+						Effect.andThen(
+							memory.remember(intern.channel, intern.threadTs, { intern: intern.number, name: intern.name }, text),
+						),
 					);
 				// What the intern writes outside its tools shows as its message on the transcript page, so it goes in the
 				// thread too. Text from before this shift started (a restart's rejoin) was already relayed.
@@ -392,7 +394,12 @@ export class Hr extends Context.Service<
 					const answer = work.result.trim() ? work.result : outcome.lastAnswer;
 					if (!lingeredBefore && answer?.trim() && !relayedText.has(answer) && !relayedText.has(answer.trim())) {
 						yield* slack.post(intern.channel, intern.threadTs, answer, p).pipe(Effect.ignore);
-						yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, answer);
+						yield* memory.remember(
+							intern.channel,
+							intern.threadTs,
+							{ intern: intern.number, name: intern.name },
+							answer,
+						);
 					}
 					resultPosted = true;
 					const mailbox = yield* Queue.unbounded<string>();
