@@ -7,7 +7,7 @@ const SEEN = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const MAX_IMAGES = 4;
 const MAX_BYTES = 5_000_000;
 
-const LOOK_PROMPT = `Someone posted this image in Slack with the message below, for an AI intern who will do what they ask. Your note is what HR and the intern read first; the intern can open the image itself later. In at most 100 words, say what the image shows as it bears on their request: what it is (which page or part of a page, which app, a terminal, a diagram or a photo), any words in it that matter, and where in the image the thing they are asking about is. Read the message to understand what they mean, and say so when the image does not show it clearly. Be plain and precise; no advice on how to fix it.`;
+const LOOK_PROMPT = `Someone posted this image in Slack with the message below, for an AI intern who will do what they ask. Your note is what HR and the intern read first; the intern can open the image itself later. In at most 100 words, say what the image shows as it bears on their request: what it is (which page or part of a page, which app, a terminal, a diagram or a photo), any words in it that matter, and where in the image the thing they are asking about is. They attached the image to show what they are asking about, so read it as evidence of that, even when it is a close crop with no words or page around it. When you cannot tell which part they mean, name the likely candidates (for an overlap: the shapes that cross or sit where they should not); do not say that the image fails to show their request. Be plain and precise; no advice on how to fix it.`;
 
 /**
  * HR's eyes: a message's text with its files listed, and a short note on what each image in it shows, read with the
