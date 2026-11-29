@@ -2,7 +2,7 @@ import type { MessageRef, MessageStore } from "@openuidev/channels";
 import { createSlackUI, library } from "@openuidev/channels/slack";
 import { createParser } from "@openuidev/lang-core";
 import { type KnownBlock, WebClient } from "@slack/web-api";
-import { Context, Effect, Layer, Redacted, Schedule, Schema } from "effect";
+import { Context, Effect, Layer, Option, Redacted, Schedule, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { AppConfig } from "./config.ts";
 import { badge, type Persona, portrait } from "./persona.ts";
@@ -23,8 +23,33 @@ export const MessageEvent = Schema.Struct({
 	thread_ts: Schema.optional(Schema.String),
 	channel: Schema.String,
 	channel_type: Schema.optional(Schema.String),
+	/** Short-lived token Slack adds when someone mentions or DMs the app; a bot token needs it to search Slack. */
+	action_token: Schema.optional(Schema.String),
+	/** Where some Slack docs put the same token instead. */
+	assistant_thread: Schema.optional(Schema.Struct({ action_token: Schema.optional(Schema.String) })),
 });
 export type MessageEvent = typeof MessageEvent.Type;
+
+/** What a Slack method name looks like; anything else (a URL, a path) never reaches the client. */
+const METHOD = /^[a-z]+(\.[a-zA-Z]+)+$/;
+/**
+ * Methods an intern may not call: ones that revoke or reconfigure Intern HR, need an admin, read HR's own disk
+ * (files.upload* takes a local path), or undo other people's work and access (files, channel membership).
+ */
+const OFF_LIMITS =
+	/^(auth\.revoke|apps\.|admin\.|oauth\.|openid\.|tooling\.|files\.upload|files\.delete|conversations\.(invite|kick|archive|rename|leave|close))/;
+/** Methods that change a message, which an intern may use on their own messages only. */
+const EDITS = new Set(["chat.update", "chat.delete"]);
+/** Argument names that point at a conversation, which must be public or the intern's own. */
+const CHANNEL_ARGS = ["channel", "channel_id"] as const;
+/** Largest file an intern may download, so one file can't fill HR's memory. */
+const MAX_DOWNLOAD = 50 * 1024 * 1024;
+/** Argument names that point at a file or canvas, which must be public, in the intern's conversation, or HR's own. */
+const FILE_ARGS = ["file", "canvas_id"] as const;
+/** Methods that post a message, which always go out under the intern's name and portrait. */
+const POSTS = new Set(["chat.postMessage", "chat.postEphemeral", "chat.scheduleMessage"]);
+/** Methods that list conversations, which list only public channels for an intern. */
+const LISTS = new Set(["conversations.list", "users.conversations"]);
 
 export const Envelope = Schema.Union([
 	Schema.Struct({
@@ -114,22 +139,56 @@ export class Slack extends Context.Service<
 		): Effect.Effect<string, SlackError>;
 		/** A click, input change or form submit on a card: re-renders it in place. Ignores anything that isn't a card's. */
 		interact(payload: unknown): Effect.Effect<void>;
+		/**
+		 * Calls a Slack Web API method as the Intern HR bot, for the intern working in thread `homeThread` of `home`. Posts
+		 * always go out as `persona`, and chat.update and chat.delete work on the intern's own messages only. Refuses,
+		 * without calling it, a method in OFF_LIMITS or one aimed at a private channel, DM or group DM other than `home`:
+		 * anyone in a thread can steer an intern, so the bot's other private conversations stay out of reach. Joins a
+		 * public channel the bot isn't in yet when Slack asks for that.
+		 */
+		api(
+			method: string,
+			args: Record<string, unknown>,
+			persona: Persona,
+			home: string,
+			homeThread: string,
+		): Effect.Effect<unknown, SlackError>;
+		/**
+		 * Searches public channels with assistant.search.context. Uses the user token when there is one; otherwise the
+		 * bot token, which Slack only accepts with a fresh `actionToken` from a mention or DM.
+		 */
+		search(args: Record<string, unknown>, actionToken: string | undefined): Effect.Effect<unknown, SlackError>;
+		/**
+		 * Downloads a file Slack hosts (a url_private, such as a canvas) with the bot token, for the intern working in
+		 * `home`. Only files that are public, in `home`, or the bot's own.
+		 */
+		download(url: string, home: string): Effect.Effect<Uint8Array, SlackError>;
 	}
 >()("interns/Slack") {
 	static readonly layer = Layer.effect(
 		Slack,
 		Effect.gen(function* () {
-			const { slackToken } = yield* AppConfig;
+			const { slackToken, slackUserToken } = yield* AppConfig;
 			const sql = yield* SqlClient.SqlClient;
-			const web = new WebClient(Redacted.value(slackToken), {
+			const clientOptions = {
 				// The default retries for half an hour; a stuck call should fail fast and show up in the logs.
 				retryConfig: { retries: 2, maxRetryTime: 10_000 },
 				timeout: 15_000,
-			});
+				// Interns name methods; an absolute URL there would send the token to that URL.
+				allowAbsoluteUrls: false,
+			};
+			const web = new WebClient(Redacted.value(slackToken), clientOptions);
+			const userWeb = Option.map(slackUserToken, (token) => new WebClient(Redacted.value(token), clientOptions));
 			const call = <A>(method: string, f: () => Promise<A>) =>
 				Effect.tryPromise({
 					try: f,
-					catch: (e) => new SlackError({ method, message: String(e) }),
+					// Slack's error code alone ("missing_scope") hides what it needed; its response says.
+					catch: (e) => {
+						const data =
+							typeof e === "object" && e !== null && "data" in e ? (e.data as { error?: unknown }) : undefined;
+						const message = data?.error ? JSON.stringify(data) : e instanceof Error ? e.message : String(e);
+						return new SlackError({ method, message });
+					},
 				});
 
 			const auth = yield* call("auth.test", () => web.auth.test()).pipe(Effect.orDie);
@@ -215,6 +274,51 @@ export class Slack extends Context.Service<
 			};
 			const ui = createSlackUI({ store });
 			const parser = createParser(library.toJSONSchema(), library.root ?? "Root");
+
+			/** Whether an intern working in `home` may use a conversation: their own, or a public channel. */
+			const conversationAllowed = (id: string, home: string) =>
+				id === home
+					? Effect.succeed(true)
+					: call("conversations.info", () => web.conversations.info({ channel: id })).pipe(
+							Effect.map(({ channel: c }) => !!c && !c.is_private && !c.is_im && !c.is_mpim),
+							Effect.orElseSucceed(() => false),
+						);
+			/**
+			 * Whether the message at `args.ts` in `args.channel` is one the intern posted: HR's bot, with the intern's badge.
+			 * Looks in `args.thread_ts`, else in the intern's thread, else among the channel's top-level messages.
+			 */
+			const postedBy = (persona: Persona, args: Record<string, unknown>, homeThread: string) => {
+				const { channel, ts } = args;
+				if (typeof channel !== "string" || typeof ts !== "string") return Effect.succeed(false);
+				const thread = typeof args.thread_ts === "string" ? args.thread_ts : homeThread;
+				const range = { channel, oldest: ts, latest: ts, inclusive: true, limit: 2 };
+				const mine = (messages: ReadonlyArray<{ ts?: string; bot_id?: string; username?: string }> | undefined) =>
+					(messages ?? []).some((m) => m.ts === ts && m.bot_id === auth.bot_id && m.username === badge(persona));
+				return call("conversations.replies", () => web.conversations.replies({ ...range, ts: thread })).pipe(
+					Effect.map((r) => mine(r.messages)),
+					Effect.orElseSucceed(() => false),
+					Effect.flatMap((found) =>
+						found
+							? Effect.succeed(true)
+							: call("conversations.history", () => web.conversations.history(range)).pipe(
+									Effect.map((r) => mine(r.messages)),
+									Effect.orElseSucceed(() => false),
+								),
+					),
+				);
+			};
+			/** Whether an intern working in `home` may use a file or canvas: a public one, one in `home`, or HR's own. */
+			const fileAllowed = (id: string, home: string) =>
+				call("files.info", () => web.files.info({ file: id, count: 1 })).pipe(
+					Effect.map(
+						({ file: f }) =>
+							!!f &&
+							(f.is_public === true ||
+								f.user === botUserId ||
+								[...(f.channels ?? []), ...(f.groups ?? []), ...(f.ims ?? [])].includes(home)),
+					),
+					Effect.orElseSucceed(() => false),
+				);
 
 			return Slack.of({
 				botUserId,
@@ -385,6 +489,99 @@ export class Slack extends Context.Service<
 						Effect.tapError((e) => Effect.logWarning(`a card interaction failed: ${e.message}`)),
 						Effect.ignore,
 					),
+				api: (method, args, persona, home, homeThread) =>
+					Effect.gen(function* () {
+						const refuse = (message: string) => Effect.fail(new SlackError({ method, message }));
+						if (!METHOD.test(method)) return yield* refuse(`"${method}" is not a Slack method name.`);
+						if (OFF_LIMITS.test(method)) return yield* refuse(`${method} is off limits for interns.`);
+						for (const key of CHANNEL_ARGS) {
+							const id = args[key];
+							if (id !== undefined && !(typeof id === "string" && (yield* conversationAllowed(id, home))))
+								return yield* refuse(
+									`Interns may use public channels and their own thread's conversation only. ${String(id)} is private, a DM, or unknown.`,
+								);
+						}
+						for (const key of FILE_ARGS) {
+							const id = args[key];
+							if (id !== undefined && !(typeof id === "string" && (yield* fileAllowed(id, home))))
+								return yield* refuse(
+									`Interns may use files and canvases that are public, in their own thread's conversation, or made by Intern HR only. ${String(id)} is not.`,
+								);
+						}
+						if (EDITS.has(method) && !(yield* postedBy(persona, args, homeThread)))
+							return yield* refuse(
+								`Interns may ${method === "chat.delete" ? "delete" : "edit"} their own messages only. Give its channel and ts, and thread_ts when it is in a thread other than yours.`,
+							);
+						const sent = LISTS.has(method)
+							? { ...args, types: "public_channel" }
+							: POSTS.has(method)
+								? { ...Object.fromEntries(Object.entries(args).filter(([k]) => k !== "icon_emoji")), ...as(persona) }
+								: EDITS.has(method)
+									? Object.fromEntries(Object.entries(args).filter(([k]) => k !== "thread_ts"))
+									: args;
+						const send = call(method, () => web.apiCall(method, sent));
+						// The bot reads a public channel only once it's a member; join it then, which anyone can do.
+						return yield* send.pipe(
+							Effect.catchIf(
+								(e) =>
+									e.message.includes('"not_in_channel"') && typeof args.channel === "string" && args.channel !== home,
+								() =>
+									call("conversations.join", () => web.conversations.join({ channel: args.channel as string })).pipe(
+										Effect.andThen(send),
+									),
+							),
+						);
+					}),
+				search: (args, actionToken) =>
+					call("assistant.search.context", () =>
+						Option.match(userWeb, {
+							// The user token reaches whatever its owner can read; keep the intern to public channels.
+							onSome: (user) => user.apiCall("assistant.search.context", { ...args, channel_types: "public_channel" }),
+							onNone: () => {
+								if (!actionToken)
+									throw new Error(
+										"Slack lets Intern HR search only right after someone mentions @Intern HR or DMs it, and nobody has in this thread yet. Ask someone in the thread to mention @Intern HR, then search again.",
+									);
+								return web.apiCall("assistant.search.context", { ...args, action_token: actionToken });
+							},
+						}),
+					),
+				download: (url, home) =>
+					Effect.gen(function* () {
+						// The bot token goes only to Slack's own file host, for a file the intern may see.
+						const id = /^https:\/\/files\.slack\.com\/files-(?:pri|tmb)\/T[A-Z0-9]+-(F[A-Z0-9]+)\//.exec(url)?.[1];
+						if (!id)
+							return yield* new SlackError({
+								method: "download",
+								message: "Give a file's url_private or url_private_download (https://files.slack.com/files-pri/...).",
+							});
+						if (!(yield* fileAllowed(id, home)))
+							return yield* new SlackError({
+								method: "download",
+								message: `Interns may download files that are public, in their own thread's conversation, or made by Intern HR only. ${id} is not.`,
+							});
+						return yield* call("download", async () => {
+							const res = await fetch(url, {
+								headers: { authorization: `Bearer ${Redacted.value(slackToken)}` },
+								signal: AbortSignal.timeout(60_000),
+							});
+							if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+							if (Number(res.headers.get("content-length") ?? 0) > MAX_DOWNLOAD)
+								throw new Error("The file is over 50 MB.");
+							const chunks: Uint8Array[] = [];
+							let size = 0;
+							const reader = res.body.getReader();
+							for (let next = await reader.read(); !next.done; next = await reader.read()) {
+								size += next.value.byteLength;
+								if (size > MAX_DOWNLOAD) {
+									await reader.cancel();
+									throw new Error("The file is over 50 MB.");
+								}
+								chunks.push(next.value);
+							}
+							return new Uint8Array(Buffer.concat(chunks));
+						});
+					}),
 			});
 		}),
 	);

@@ -1,44 +1,74 @@
 {
-	"_metadata": { "major_version": 2, "minor_version": 1 },
 	"display_information": {
 		"name": "Intern HR",
-		"description": "hey intern, <task>. A fresh intern does it, then gets fired.",
+		"description": "hey intern, \u003ctask\u003e. A fresh intern does it, then gets fired.",
 		"background_color": "#1a1a1a"
 	},
 	"features": {
-		"bot_user": { "display_name": "Intern HR", "always_online": true },
 		"app_home": {
 			"messages_tab_enabled": true,
 			"messages_tab_read_only_enabled": false
+		},
+		"agent_view": {
+			"agent_description": "Hires a throwaway AI intern for one task. Interns can search public channels with Slack's keyword and semantic search; semantic search needs a Pro, Business+ or Enterprise plan."
+		},
+		"bot_user": {
+			"display_name": "Intern HR",
+			"always_online": true
 		}
 	},
 	"oauth_config": {
 		"scopes": {
 			"bot": [
 				"app_mentions:read",
+				"assistant:write",
+				"bookmarks:read",
+				"bookmarks:write",
+				"canvases:read",
+				"canvases:write",
 				"channels:history",
+				"channels:join",
+				"channels:manage",
 				"channels:read",
-				"groups:history",
-				"im:history",
+				"channels:write.topic",
 				"chat:write",
 				"chat:write.customize",
+				"chat:write.public",
+				"emoji:read",
+				"files:read",
 				"files:write",
+				"groups:history",
+				"im:history",
+				"links:read",
+				"lists:read",
+				"lists:write",
+				"pins:read",
+				"pins:write",
+				"reactions:read",
 				"reactions:write",
+				"reminders:read",
+				"reminders:write",
+				"search:read.files",
+				"search:read.public",
+				"search:read.users",
+				"team:read",
+				"usergroups:read",
+				"users.profile:read",
 				"users:read"
 			]
 		}
 	},
 	"settings": {
-		"event_subscriptions": {
-			"request_url": "https://intern-front-desk.fly.dev/slack/events",
-			"bot_events": ["app_mention", "message.channels", "message.groups", "message.im"]
-		},
+		"socket_mode_enabled": false,
+		"org_deploy_enabled": true,
 		"interactivity": {
 			"is_enabled": true,
 			"request_url": "https://intern-front-desk.fly.dev/slack/interactivity"
 		},
-		"org_deploy_enabled": true,
-		"socket_mode_enabled": false,
+		"event_subscriptions": {
+			"request_url": "https://intern-front-desk.fly.dev/slack/events",
+			"bot_events": ["app_home_opened", "app_mention", "message.channels", "message.groups", "message.im"]
+		},
 		"token_rotation_enabled": false
 	}
 }

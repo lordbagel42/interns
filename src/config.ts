@@ -18,6 +18,8 @@ export class AppConfig extends Context.Service<
 		readonly dataDir: string;
 		readonly spritesToken: Redacted.Redacted;
 		readonly slackToken: Redacted.Redacted;
+		/** A user token with search:read.public, so interns can search Slack without a fresh mention of the bot. */
+		readonly slackUserToken: Option.Option<Redacted.Redacted>;
 		readonly slackAppId: string;
 		/** The Slack workspace's web address, for links to threads on the Wall. */
 		readonly slackUrl: string;
@@ -60,6 +62,7 @@ export const AppConfigLive = Layer.effect(
 			dataDir,
 			spritesToken: yield* Config.Redacted("SPRITES_TOKEN"),
 			slackToken: yield* Config.Redacted("SLACK_BOT_TOKEN"),
+			slackUserToken: yield* Config.option(Config.Redacted("SLACK_USER_TOKEN")),
 			slackAppId: yield* Config.String("SLACK_APP_ID").pipe(Config.withDefault("A0CMKDGNZ43")),
 			slackUrl: yield* Config.String("SLACK_URL").pipe(Config.withDefault("https://hackclub.slack.com")),
 			llmBase: yield* Config.String("LLM_BASE").pipe(Config.withDefault("https://api.fireworks.ai/inference/v1")),
