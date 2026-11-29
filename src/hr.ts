@@ -29,6 +29,7 @@ import {
 	type StaffRequest,
 	type TeamRequest,
 	type Desk as Tools,
+	type TriggerRequest,
 } from "./office.ts";
 import {
 	badge,
@@ -77,6 +78,12 @@ const SHIFT = "15 minutes";
 /** How long one work session of a promoted employee may run, by rank. */
 const SESSION = { regular: "15 minutes", lead: "45 minutes" } as const;
 
+/** The shortest time between two early wake-ups by triggers, so a busy webhook cannot burn the model budget. */
+const TRIGGER_COOLDOWN_MS = 5 * 60_000;
+
+/** The most triggers one employee may have. */
+const MAX_TRIGGERS = 5;
+
 /** The most interns a lead may have on the clock at once from their own requisitions. */
 const MAX_LEAD_HIRES = 2;
 
@@ -94,13 +101,16 @@ UPDATE FROM HR, which replaces the rules above about one task and being fired: y
 - Your computer and its files stay yours between sessions. Keep notes for your future self in /home/sprite/NOTES.md: what you did, what you saw, what to do next. Read it at the start of each session.
 - End each session with hand_in. "result" is your check-in for the thread. Keep it short. If nothing changed, leave it empty: an empty check-in posts nothing. hand_in ends the session, not your job. "last_words" is a short sign-off until next time.
 - Pace your check-ins with next_check_in_minutes: come back sooner when something will be ready soon (a CI run, a reply you asked for), and later when nothing will change for a while.
+- Prefer triggers to frequent check-ins. With the "triggers" tool, make a webhook URL (for example, add it as a GitHub repo webhook through the gateway) or watch the channel for phrases. A trigger wakes you early with what happened, so you can pick a long next_check_in_minutes and still react fast.
 - Set goal_status on every hand_in. When the goal is complete, set "done". When the goal gives you no work and will not (it is unclear and nobody answered, or the thing it is about is gone), set "nothing_to_do". HR then lets you go, so tell the thread why in your result.
 ${
 	rank === "regular"
-		? `- You are a proactive assistant. Think one step ahead for the people in this thread. In each session, look at the goal and at what changed since last time. Find what they will need next and do the small, safe steps now, before they ask.
+		? `- Your personality grows up a little: you are a few weeks in now. You are calmer and more sure of yourself than on your first day, and you have opinions. Your quirk is now a habit, not a bit. You are a little protective of "the new interns".
+- You are a proactive assistant. Think one step ahead for the people in this thread. In each session, look at the goal and at what changed since last time. Find what they will need next and do the small, safe steps now, before they ask.
 - Give one or two useful things in each check-in, not a pile. Point out problems early ("the CI on main failed at 14:02", "the domain expires in 9 days").
 - Before you do something big or hard to undo (push to a main branch, delete data, spend money, message people), offer it as a choice: post a card with buttons, or ask. Then wait for the answer.`
-		: `- You are a lead: you own the goal. Make a plan with milestones in /home/sprite/PLAN.md and keep it current. In each session, take the next milestone as far as you can and test it.
+		: `- Your personality: you are a seasoned middle manager. You are dry, calm and hard to impress, and you talk a little in management words (bandwidth, ownership, "let's take this offline") with self-awareness. Your quirk is now your "leadership philosophy". You speak of your staff with quiet pride and blame nobody in public.
+- You are a lead: you own the goal. Make a plan with milestones in /home/sprite/PLAN.md and keep it current. In each session, take the next milestone as far as you can and test it.
 - You manage staff with the "staff" tool. Hire interns for parts of the plan that can run on their own (hire posts a requisition in your channel, and the intern works in that thread). Promote a former intern to regular employee for work that needs a watcher over time. Fire interns or regular employees whose work is done or wrong. Use "staff" list to see who is working and where. You can have at most ${MAX_LEAD_HIRES} of your own interns on the clock at once.
 - Interns do not report to you directly. Read their threads (through "staff" list) or their pull requests in your next session.
 - Do normal work without asking for permission. Ask people only for decisions that only they can make.
@@ -231,6 +241,8 @@ export class Hr extends Context.Service<
 		readonly recover: Effect.Effect<void>;
 		/** When a working intern's current stint began. */
 		clockedIn(number: number): number | undefined;
+		/** A POST to a webhook trigger's URL; false when no trigger has that secret. */
+		trigger(secret: string, payload: string): Effect.Effect<boolean>;
 	}
 >()("interns/Hr") {
 	static readonly layer = Layer.effect(
@@ -573,6 +585,7 @@ export class Hr extends Context.Service<
 					rank: null,
 					nextCheckIn: null,
 				});
+				yield* interns.clearTriggers(intern.number);
 				yield* Effect.logInfo(`fired ${badge(p)} after ${((now - stintStart) / 1000).toFixed(1)}s (${mood})`);
 			});
 
@@ -711,6 +724,7 @@ export class Hr extends Context.Service<
 					recall: (question) => Effect.runPromise(memory.recall(question)),
 					team: teamwork(intern),
 					staff: (request) => Effect.runPromise(staffing(intern, request)),
+					triggers: (request) => Effect.runPromise(triggering(intern, request)),
 					share: (filename, data, comment) =>
 						inOrder(slack.upload(intern.channel, intern.threadTs, filename, data, comment, p)),
 					handIn: (work) => Effect.runSync(Ref.set(handedIn, work)),
@@ -1116,6 +1130,10 @@ export class Hr extends Context.Service<
 
 			/** Promoted employees whose check-in is starting or running, so the scheduler and a reply never start two. */
 			const checkingIn = new Set<number>();
+			/** Triggers that fired while an employee rested, for their next check-in. Lost on a restart. */
+			const pendingTriggers = new Map<number, ReadonlyArray<string>>();
+			/** When each employee last woke, for the trigger cooldown. */
+			const lastWake = new Map<number, number>();
 
 			/**
 			 * Wakes a promoted employee for one work session in their thread, at their own desk (or a fresh one, if theirs
@@ -1125,6 +1143,12 @@ export class Hr extends Context.Service<
 				Effect.suspend(() => {
 					if (checkingIn.has(number)) return Effect.void;
 					checkingIn.add(number);
+					lastWake.set(number, Date.now());
+					const fired = pendingTriggers.get(number) ?? [];
+					pendingTriggers.delete(number);
+					const reason = fired.length
+						? `${why}. Triggers that fired since your last session:\n${fired.map((f) => `- ${f}`).join("\n")}\n`
+						: why;
 					return Effect.gen(function* () {
 						const found = yield* interns.byNumber(number);
 						if (Option.isNone(found) || found.value.status !== "promoted") return;
@@ -1149,7 +1173,7 @@ export class Hr extends Context.Service<
 								const lines = yield* slack.context(former.channel, former.threadTs, 12);
 								yield* shift(
 									{ ...former, sprite, status: "working", nextCheckIn: null },
-									`[HR] Check-in time (${why}). Your standing goal: ${orders.goal}\n\nRead /home/sprite/NOTES.md if it exists, do this session's work, then hand_in your check-in.\n\nThe latest messages in your Slack thread, oldest first:\n${transcript(lines)}`,
+									`[HR] Check-in time (${reason}). Your standing goal: ${orders.goal}\n\nRead /home/sprite/NOTES.md if it exists, do this session's work, then hand_in your check-in.\n\nThe latest messages in your Slack thread, oldest first:\n${transcript(lines)}`,
 								);
 							}),
 						);
@@ -1185,12 +1209,102 @@ export class Hr extends Context.Service<
 			const checkInsDue = Effect.gen(function* () {
 				const now = Date.now();
 				for (const i of yield* interns.promoted)
-					if ((i.nextCheckIn ?? 0) <= now) yield* checkIn(i.number, "your scheduled check-in");
+					if ((i.nextCheckIn ?? 0) <= now)
+						yield* checkIn(i.number, pendingTriggers.has(i.number) ? "a trigger fired" : "your scheduled check-in");
 			});
+
+			/**
+			 * A trigger of employee `number` fired. A working employee hears it at once; a resting one is woken at their next
+			 * check-in or after the cooldown, whichever is sooner, and hears every trigger that fired meanwhile.
+			 */
+			const fireTrigger = (number: number, what: string) =>
+				Effect.gen(function* () {
+					const found = yield* interns.byNumber(number);
+					if (Option.isNone(found)) return;
+					const employee = found.value;
+					if (employee.status === "working") {
+						if (yield* office.steer(employee.conversationId, `[Trigger] ${what}`)) return;
+					}
+					if (employee.status !== "promoted" && employee.status !== "working") return;
+					pendingTriggers.set(number, [...(pendingTriggers.get(number) ?? []), what].slice(-10));
+					if (employee.status !== "promoted") return;
+					const soonest = Math.max(Date.now(), (lastWake.get(number) ?? 0) + TRIGGER_COOLDOWN_MS);
+					if ((employee.nextCheckIn ?? Number.POSITIVE_INFINITY) > soonest)
+						yield* interns.update(number, { nextCheckIn: soonest });
+					yield* Effect.logInfo(`trigger for ${badge(personaOf(employee))}: ${what.slice(0, 120)}`);
+				});
+
+			/** Wakes employees whose keyword triggers match a channel message. */
+			const keywordsHeard = (event: MessageEvent) =>
+				Effect.gen(function* () {
+					const text = (event.text ?? "").toLowerCase();
+					if (!text) return;
+					for (const t of yield* interns.keywordTriggers) {
+						const hit = (t.phrases ?? "")
+							.split(",")
+							.map((s) => s.trim().toLowerCase())
+							.find((s) => s !== "" && text.includes(s));
+						if (!hit) continue;
+						const who = yield* slack.userName(event.user ?? "");
+						const link = yield* slack.permalink(event.channel, event.ts);
+						yield* fireTrigger(
+							t.intern,
+							`"${t.note}" (heard "${hit}"): ${who} wrote: ${(event.text ?? "").slice(0, 1500)}${link ? ` (${link})` : ""}`,
+						);
+					}
+				});
+
+			/** A promoted employee's trigger requests, as what they hear back. */
+			const triggering = (employee: Intern, request: TriggerRequest): Effect.Effect<string> =>
+				Effect.gen(function* () {
+					if (employee.goal === null) return "Only promoted employees have triggers.";
+					const mine = yield* interns.triggersOf(employee.number);
+					switch (request.action) {
+						case "list":
+							return mine.length === 0
+								? "You have no triggers."
+								: mine
+										.map((t) =>
+											t.kind === "webhook"
+												? `- ${t.id} webhook "${t.note}": POST ${publicUrl}/triggers/${t.secret}`
+												: `- ${t.id} keyword "${t.note}": ${t.phrases}`,
+										)
+										.join("\n");
+						case "remove":
+							return (yield* interns.removeTrigger(employee.number, request.id))
+								? `Removed ${request.id}.`
+								: `You have no trigger ${request.id}.`;
+						case "webhook":
+						case "keyword": {
+							if (mine.length >= MAX_TRIGGERS) return `You have ${MAX_TRIGGERS} triggers. Remove one first.`;
+							const id = `t-${randomUUID().slice(0, 6)}`;
+							const secret = request.action === "webhook" ? randomUUID().replaceAll("-", "") : null;
+							yield* interns.addTrigger({
+								id,
+								intern: employee.number,
+								kind: request.action,
+								phrases: request.action === "keyword" ? request.phrases.slice(0, 500) : null,
+								secret,
+								note: request.note.slice(0, 200),
+								createdAt: Date.now(),
+							});
+							return secret
+								? `Added ${id}. POST to ${publicUrl}/triggers/${secret} to wake you. Keep this URL secret: post it nowhere in Slack.`
+								: `Added ${id}. A channel message with one of these phrases wakes you: ${request.action === "keyword" ? request.phrases : ""}`;
+						}
+					}
+				}).pipe(
+					Effect.catchCause((cause) =>
+						Effect.logError("a trigger request failed", cause).pipe(
+							Effect.as("HR could not do that. Try again later."),
+						),
+					),
+				);
 
 			/** Fires a promoted employee between check-ins. */
 			const letGoEmployee = (employee: Intern, who: string) =>
 				Effect.gen(function* () {
+					yield* interns.clearTriggers(employee.number);
 					yield* interns.update(employee.number, {
 						status: "fired",
 						firedAt: Date.now(),
@@ -1638,7 +1752,9 @@ export class Hr extends Context.Service<
 					// HR only works in the whitelisted channels; everywhere else, DMs included, it stays silent.
 					if (channels.length > 0 && !channels.includes(event.channel)) return Effect.void;
 					return interns.claimEvent(`${event.channel}:${event.ts}`).pipe(
-						Effect.flatMap((fresh) => (fresh ? route(event) : Effect.void)),
+						Effect.flatMap((fresh) =>
+							fresh ? Effect.andThen(keywordsHeard(event).pipe(Effect.ignore), route(event)) : Effect.void,
+						),
 						Effect.catchCause((cause) => Effect.logError("handling a Slack message failed", cause)),
 						Effect.forkDetach(),
 						Effect.asVoid,
@@ -1700,6 +1816,16 @@ export class Hr extends Context.Service<
 					}
 				}),
 				clockedIn: (number) => stints.get(number),
+				trigger: (secret, payload) =>
+					Effect.gen(function* () {
+						if (!/^[0-9a-f]{32}$/.test(secret)) return false;
+						const found = yield* interns.triggerBySecret(secret);
+						if (Option.isNone(found)) return false;
+						yield* fireTrigger(found.value.intern, `webhook "${found.value.note}": ${payload}`);
+						return true;
+					}).pipe(
+						Effect.catchCause((cause) => Effect.logError("a webhook trigger failed", cause).pipe(Effect.as(false))),
+					),
 			});
 		}),
 	);

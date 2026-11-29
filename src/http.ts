@@ -146,6 +146,38 @@ const transcript = HttpRouter.add(
 	}),
 );
 
+/** Keeps a webhook payload short enough for a prompt: no API URLs, nulls or deep nesting. */
+const prune = (value: unknown, depth = 0): unknown => {
+	if (Array.isArray(value))
+		return depth > 2 ? `[${value.length} items]` : value.slice(0, 5).map((v) => prune(v, depth + 1));
+	if (value === null || typeof value !== "object") return typeof value === "string" ? value.slice(0, 300) : value;
+	if (depth > 2) return "{…}";
+	return Object.fromEntries(
+		Object.entries(value)
+			.filter(([k, v]) => v !== null && (!k.endsWith("_url") || k === "html_url") && k !== "avatar_url")
+			.map(([k, v]) => [k, prune(v, depth + 1)]),
+	);
+};
+
+/** A promoted employee's webhook trigger. The URL's secret is the only thing that grants access. */
+const trigger = HttpRouter.add(
+	"POST",
+	"/triggers/:secret",
+	Effect.gen(function* () {
+		const { secret } = yield* HttpRouter.params;
+		const request = yield* HttpServerRequest.HttpServerRequest;
+		const raw = (yield* request.text.pipe(Effect.orElseSucceed(() => ""))).slice(0, 200_000);
+		let body = raw;
+		try {
+			body = JSON.stringify(prune(JSON.parse(raw)));
+		} catch {}
+		const event = request.headers["x-github-event"];
+		const payload = `${event ? `GitHub event: ${event}\n` : ""}${body.slice(0, 3000)}`;
+		const woke = yield* (yield* Hr).trigger(secret ?? "", payload);
+		return HttpServerResponse.empty({ status: woke ? 202 : 404 });
+	}),
+);
+
 const health = HttpRouter.add("GET", "/healthz", HttpServerResponse.text("ok"));
 
-export const Routes = Layer.mergeAll(slackEvents, slackInteractivity, wall, home, watch, transcript, health);
+export const Routes = Layer.mergeAll(slackEvents, slackInteractivity, wall, home, watch, transcript, trigger, health);

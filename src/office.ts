@@ -75,6 +75,13 @@ export type HandIn = {
 	readonly nextCheckInMinutes?: number;
 };
 
+/** One thing a promoted employee does with the triggers that wake them early. */
+export type TriggerRequest =
+	| { readonly action: "list" }
+	| { readonly action: "webhook"; readonly note: string }
+	| { readonly action: "keyword"; readonly phrases: string; readonly note: string }
+	| { readonly action: "remove"; readonly id: string };
+
 /** One thing a lead employee asks HR to do about staff. */
 export type StaffRequest =
 	| { readonly action: "list" }
@@ -102,6 +109,8 @@ export type Desk = {
 	team(request: TeamRequest): Promise<string>;
 	/** A lead's hiring, promoting and firing; resolves to what they hear back. Everyone else is refused. */
 	staff(request: StaffRequest): Promise<string>;
+	/** A promoted employee's triggers; resolves to what they hear back. Interns are refused. */
+	triggers(request: TriggerRequest): Promise<string>;
 };
 
 /** One thing an intern does on their team's board. */
@@ -468,6 +477,32 @@ export class Office extends Context.Service<
 				},
 			});
 
+			const triggers = defineTool({
+				name: "triggers",
+				description:
+					"Promoted employees only: things that wake you before your next check-in. list: your triggers. webhook: make a secret URL; any POST to it wakes you with what was sent (give it to a GitHub repo webhook through the gateway, or to any service that can POST). keyword: wake when someone in the channel writes one of these phrases. remove: delete a trigger by its ID.",
+				parameters: obj({
+					action: oneOf(["list", "webhook", "keyword", "remove"]),
+					note: opt(str({ description: "For webhook and keyword: what it is for, e.g. 'CI runs on main'." })),
+					phrases: opt(str({ description: "For keyword: comma-separated phrases, e.g. 'deploy, outage, is down'." })),
+					id: opt(str({ description: "For remove: the trigger's ID from list." })),
+				}),
+				execute: async (args, api) => {
+					const say = (text: string) => ({ output: [{ type: "text" as const, text }] });
+					const desk = desks.get(api.conversationId);
+					if (!desk) return say("Nobody is listening right now; keep working.");
+					const { action } = args;
+					if (action === "list") return say(await desk.triggers({ action }));
+					if (action === "remove")
+						return args.id ? say(await desk.triggers({ action, id: args.id })) : say("remove needs an id.");
+					if (!args.note) return say(`${action} needs a note.`);
+					if (action === "webhook") return say(await desk.triggers({ action, note: args.note }));
+					return args.phrases
+						? say(await desk.triggers({ action, phrases: args.phrases, note: args.note }))
+						: say("keyword needs phrases.");
+				},
+			});
+
 			const staff = defineTool({
 				name: "staff",
 				description:
@@ -519,6 +554,7 @@ export class Office extends Context.Service<
 						teamMessage,
 						teamTasks,
 						staff,
+						triggers,
 					],
 				}),
 			);

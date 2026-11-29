@@ -62,6 +62,21 @@ export const Desk = Schema.Struct({
 export type Desk = typeof Desk.Type;
 const decodeDesks = Schema.decodeUnknownEffect(Schema.Array(Desk));
 
+/** Something that wakes a promoted employee early: a POST to its webhook URL, or a message in the channel with a phrase. */
+export const Trigger = Schema.Struct({
+	id: Schema.String,
+	intern: Schema.Int,
+	kind: Schema.Literals(["webhook", "keyword"]),
+	/** For keyword: comma-separated phrases, any of which matches (case-insensitive). */
+	phrases: Schema.NullOr(Schema.String),
+	/** For webhook: the secret part of its URL. */
+	secret: Schema.NullOr(Schema.String),
+	note: Schema.String,
+	createdAt: Schema.Number,
+});
+export type Trigger = typeof Trigger.Type;
+const decodeTriggers = Schema.decodeUnknownEffect(Schema.Array(Trigger));
+
 export class Interns extends Context.Service<
 	Interns,
 	{
@@ -80,6 +95,13 @@ export class Interns extends Context.Service<
 		/** Fired interns still on a Sprite of their own from before desks existed. */
 		readonly legacyFired: Effect.Effect<ReadonlyArray<Intern>>;
 		readonly desks: Effect.Effect<ReadonlyArray<Desk>>;
+		triggersOf(intern: number): Effect.Effect<ReadonlyArray<Trigger>>;
+		triggerBySecret(secret: string): Effect.Effect<Option.Option<Trigger>>;
+		readonly keywordTriggers: Effect.Effect<ReadonlyArray<Trigger>>;
+		addTrigger(trigger: Trigger): Effect.Effect<void>;
+		/** Deletes one of an intern's triggers; false when they have none by that ID. */
+		removeTrigger(intern: number, id: string): Effect.Effect<boolean>;
+		clearTriggers(intern: number): Effect.Effect<void>;
 		saveDesk(desk: Desk): Effect.Effect<void>;
 		readonly all: Effect.Effect<ReadonlyArray<Intern>>;
 		update(number: number, patch: Partial<Intern>): Effect.Effect<void>;
@@ -96,7 +118,23 @@ export class Interns extends Context.Service<
 			const one = (query: Effect.Effect<ReadonlyArray<unknown>, unknown>) =>
 				rows(query).pipe(Effect.map((xs) => Option.fromNullishOr(xs[0])));
 
+			const triggers = (query: Effect.Effect<ReadonlyArray<unknown>, unknown>) =>
+				query.pipe(Effect.flatMap(decodeTriggers), Effect.orDie);
+
 			return Interns.of({
+				triggersOf: (intern) => triggers(sql`SELECT * FROM triggers WHERE intern = ${intern} ORDER BY createdAt`),
+				triggerBySecret: (secret) =>
+					triggers(sql`SELECT * FROM triggers WHERE secret = ${secret}`).pipe(
+						Effect.map((xs) => Option.fromNullishOr(xs[0])),
+					),
+				keywordTriggers: triggers(sql`SELECT * FROM triggers WHERE kind = 'keyword'`),
+				addTrigger: (trigger) => sql`INSERT INTO triggers ${sql.insert(trigger)}`.pipe(Effect.asVoid, Effect.orDie),
+				removeTrigger: (intern, id) =>
+					sql`DELETE FROM triggers WHERE intern = ${intern} AND id = ${id} RETURNING id`.pipe(
+						Effect.map((r) => r.length > 0),
+						Effect.orDie,
+					),
+				clearTriggers: (intern) => sql`DELETE FROM triggers WHERE intern = ${intern}`.pipe(Effect.asVoid, Effect.orDie),
 				nextNumber: sql<{
 					n: number | null;
 				}>`SELECT MAX(number) AS n FROM interns`.pipe(
@@ -199,6 +237,21 @@ const Migrations = SqliteMigrator.layer({
 			yield* sql`ALTER TABLE interns ADD COLUMN goal TEXT`;
 			yield* sql`ALTER TABLE interns ADD COLUMN rank TEXT`;
 			yield* sql`ALTER TABLE interns ADD COLUMN nextCheckIn INTEGER`;
+		}),
+		"0007_triggers": Effect.gen(function* () {
+			const sql = yield* SqlClient.SqlClient;
+			yield* sql`
+				CREATE TABLE triggers (
+					id TEXT PRIMARY KEY,
+					intern INTEGER NOT NULL,
+					kind TEXT NOT NULL,
+					phrases TEXT,
+					secret TEXT UNIQUE,
+					note TEXT NOT NULL,
+					createdAt INTEGER NOT NULL
+				)
+			`;
+			yield* sql`CREATE INDEX triggers_intern ON triggers (intern)`;
 		}),
 	}),
 });
