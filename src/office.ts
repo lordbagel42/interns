@@ -327,9 +327,6 @@ export class Office extends Context.Service<
 						const policy = await sprite.getNetworkPolicy();
 						const checkpoint = await sprite.createCheckpoint("fired");
 						await checkpoint.processAll(() => {});
-						await sprite.updateNetworkPolicy({
-							rules: [{ domain: "*", action: "deny" }],
-						});
 						sprites.release(name);
 						return JSON.stringify(policy);
 					}),
