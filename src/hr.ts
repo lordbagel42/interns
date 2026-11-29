@@ -245,6 +245,17 @@ export class Hr extends Context.Service<
 					say: (text) => inOrder(post(text)),
 					message: (to, text) => Effect.runPromise(postElsewhere(intern, to, text)),
 					unsend: (target) => Effect.runPromise(unsend(intern, target)),
+					dmHirer: (text) =>
+						Effect.runPromise(
+							slack.findUser(intern.requester).pipe(
+								Effect.flatMap((id) =>
+									id
+										? slack.send(id, undefined, text, p).pipe(Effect.as(`Sent ${intern.requester} a private message.`))
+										: Effect.succeed(`HR could not find ${intern.requester} in Slack.`),
+								),
+								Effect.catch((e) => Effect.succeed(`Slack did not send it: ${e.message}`)),
+							),
+						),
 					// GitHub events arrive like a thread reply would: between tool calls, or in the mailbox once they've handed in.
 					watch: (request) =>
 						Effect.runPromise(

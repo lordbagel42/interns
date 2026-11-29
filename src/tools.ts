@@ -574,6 +574,39 @@ If Slack says missing_scope, the bot lacks that permission: tell the thread whic
 		},
 	});
 
+	/** A Chromium window on the desk that the person who hired the intern can use from their browser, through screen-relay. */
+	const shareBrowser = defineTool({
+		name: "share_browser",
+		description:
+			"Give the person who hired you a live Chromium window on your computer, so they can log in to a site for you (GitHub, a dashboard, an app with 2FA). HR sends them a private one-use link; never ask for passwords instead. After they say they are done, drive the same logged-in Chromium with Playwright: chromium.connectOverCDP('http://127.0.0.1:9222'). Set stop when you no longer need it. Your public URL shows the browser while it runs, so a sprite_service with http_port must be deleted first.",
+		parameters: obj({
+			url: opt(str({ description: "The page to open for them, e.g. https://github.com/login." })),
+			minutes: opt(int({ description: "How long the link works, 1 to 60. Default 30." })),
+			stop: opt(bool({ description: "True to close the browser and end the link." })),
+		}),
+		execute: async (args, api) => {
+			const reply = (text: string) => ({ output: [{ type: "text" as const, text }] });
+			const desk = desks.get(api.conversationId);
+			if (!desk || !api.env) return reply("Nobody is listening right now; keep working.");
+			let out = "";
+			const command = args.stop
+				? ["browser", "stop"]
+				: ["browser", "share", args.url ?? "about:blank", String(Math.min(60, Math.max(1, args.minutes ?? 30)))];
+			const ran = await api.env.exec(command, { timeout: 240, onOutput: (text) => (out += text) }, context);
+			if (!ran.ok || ran.value.exitCode !== 0)
+				return reply(`The browser did not start: ${out.trim().slice(-1500) || JSON.stringify(ran)}`);
+			if (args.stop) return reply("Closed the browser. Its link no longer works.");
+			const shared = JSON.parse(out.trim().split("\n").at(-1) ?? "{}") as { link?: string; minutes?: number };
+			if (!shared.link) return reply(`The browser started but gave no link: ${out.trim().slice(-500)}`);
+			const sent = await desk.dmHirer(
+				`Here is a browser on my computer: <${shared.link}|open it>. Log in to what I need, then tell me in the thread. The link works once, for ${shared.minutes} minutes. Do not share it: whoever opens it controls this browser.`,
+			);
+			return reply(
+				`${sent} Do not post the link anywhere. Tell them in the thread to check their DMs. When they are done, connect with chromium.connectOverCDP('http://127.0.0.1:9222') (Playwright in /home/sprite/node_modules) and use the open, logged-in tab. The login stays in /home/sprite/.browser-profile.`,
+			);
+		},
+	});
+
 	// Every tool call by an intern's agent loop gets a span and a count, in one place.
 	return [
 		say,
@@ -597,6 +630,7 @@ If Slack says missing_scope, the bot lacks that permission: tell the thread whic
 		slackApi,
 		slackSearch,
 		slackFile,
+		shareBrowser,
 	].map((tool) => ({
 		...tool,
 		execute: ((args: unknown, api: never) =>

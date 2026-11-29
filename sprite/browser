@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# browser: a Chromium window on this desk that a person can see and use from their own browser, through
+# screen-relay (https://screen-relay.dev), so they can log in to sites for the intern. The intern then drives the same
+# Chromium, logged in, over CDP at http://127.0.0.1:9222. HR's share_browser tool runs this and sends the link.
+#
+#   browser share [URL] [MINUTES]   start it (if needed) and print a one-use control link as JSON on the last line
+#   browser stop                    close the window and end every link
+set -euo pipefail
+
+prefix=/home/sprite/.screen-relay-cli
+export PATH="$prefix/bin:$PATH"
+profile=/home/sprite/.browser-profile
+desktop=/home/sprite/.browser-desktop
+
+die() {
+	echo "browser: $*" >&2
+	exit 1
+}
+
+if [ "${1:-}" = stop ]; then
+	if command -v screen-relay >/dev/null; then screen-relay down >/dev/null 2>&1 || true; fi
+	echo '{"stopped":true}'
+	exit 0
+fi
+[ "${1:-}" = share ] || die "usage: browser share [URL] [MINUTES] | browser stop"
+url=${2:-about:blank}
+minutes=${3:-30}
+[[ $minutes =~ ^[0-9]+$ ]] && [ "$minutes" -ge 1 ] && [ "$minutes" -le 60 ] || die "MINUTES must be 1 to 60"
+
+# The desk's public URL serves one HTTP service. The viewer needs it, so a demo service with an HTTP port must go first.
+if sprite-env services list 2>/dev/null | grep -q '"http_port"'; then
+	die "a sprite_service with http_port owns your public URL. Delete that service first (sprite_service), share the browser, and create it again after."
+fi
+public=$(sprite-env info | sed -n 's/.*"sprite_url":"\([^"]*\)".*/\1/p')
+[ -n "$public" ] || die "sprite-env info gave no sprite_url"
+
+if ! command -v screen-relay >/dev/null; then
+	npm=""
+	for candidate in /.sprite/languages/node/nvm/versions/node/*/bin/npm; do npm=$candidate; done
+	[ -x "$npm" ] || die "npm not found"
+	echo "browser: installing screen-relay (once, about a minute)..." >&2
+	"$npm" install --global --prefix "$prefix" --silent screen-relay@0.1.5 >&2
+fi
+# Fast when it is already set up: it reports "unchanged".
+screen-relay install --yes --desktop none >/dev/null 2>&1 || die "screen-relay install failed; see screen-relay doctor"
+
+chrome=""
+for candidate in /home/sprite/.cache/ms-playwright/chromium-*/chrome-linux64/chrome; do chrome=$candidate; done
+[ -x "$chrome" ] || die "Playwright's Chromium is missing"
+
+# Whoever holds the link controls this Chromium. It runs on the desk, so keep it away from the desk's files, the
+# gateway (which trusts any request from this computer) and its own debugging port. (DevTools stays on: turning it off
+# also hides every tab from CDP, which the intern needs.)
+sudo mkdir -p /etc/opt/chrome_for_testing/policies/managed
+echo '{"URLBlocklist":["file://*","api.sprites.dev","127.0.0.1:9222","localhost:9222"]}' |
+	sudo tee /etc/opt/chrome_for_testing/policies/managed/intern.json >/dev/null
+cat >"$desktop" <<SH
+#!/bin/sh
+exec "$chrome" --test-type --no-first-run --no-default-browser-check --window-position=0,0 --window-size=1280,720 \\
+	--remote-debugging-port=9222 --user-data-dir=$profile --host-resolver-rules="MAP api.sprites.dev ~NOTFOUND" "$url"
+SH
+chmod +x "$desktop"
+
+if screen-relay status --json 2>/dev/null | jq -e '.session.state == "ready"' >/dev/null; then
+	# Already open: show the page in a new tab.
+	[ "$url" = about:blank ] || curl -s -X PUT "http://127.0.0.1:9222/json/new?$url" >/dev/null || true
+else
+	screen-relay up -d --yes --desktop "$desktop" --public "$public" >/dev/null 2>&1 ||
+		die "screen-relay did not start; see screen-relay logs"
+fi
+
+token=$(cat "${XDG_STATE_HOME:-$HOME/.local/state}/screen-relay/default/token")
+# One connection, so a forwarded or leaked link stops working once the person opened it.
+grant=$(curl -sf -X POST -H "Authorization: Bearer $token" \
+	"http://127.0.0.1:8080/grants/control?ttl=$((minutes * 60))&connections=1") || die "could not create a link"
+link="$public/#token=$(printf '%s' "$grant" | jq -r .token)&scope=control"
+printf '{"link":"%s","minutes":%s,"cdp":"http://127.0.0.1:9222"}\n' "$link" "$minutes"

@@ -64,7 +64,7 @@ const openuiFiles = (): Record<string, string> => {
 
 /** Commands from sprite/ installed on each reset like the OpenUI files, so a deploy updates them on every desk. */
 const COMMANDS = Object.fromEntries(
-	["firecrawl", "mail", "site", "git-remote-gh", "pkill"].map((name) => [
+	["firecrawl", "mail", "site", "git-remote-gh", "pkill", "browser"].map((name) => [
 		name,
 		readFileSync(new URL(`../sprite/${name}`, import.meta.url), "utf8"),
 	]),
@@ -139,6 +139,8 @@ export type Desk = {
 	searchSlack(args: Record<string, unknown>): Promise<unknown>;
 	/** Downloads a file Slack hosts, such as a canvas. */
 	slackFile(url: string): Promise<Uint8Array>;
+	/** Sends the person who hired the intern a private Slack message from the intern; resolves to what the intern hears. */
+	dmHirer(text: string): Promise<string>;
 };
 
 /** One thing an intern does on their team's board. */
