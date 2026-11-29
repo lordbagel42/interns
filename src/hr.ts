@@ -27,7 +27,7 @@ import { badge, type Mood } from "./persona.ts";
 import { planBlocks, watchLink } from "./progress.ts";
 import { makeQuickReply } from "./quick-reply.ts";
 import { onShiftClock, SHIFT, SHIFT_MS } from "./shift-clock.ts";
-import { type MessageEvent, Slack } from "./slack.ts";
+import { ignoredByRfc, isStop, type MessageEvent, Slack } from "./slack.ts";
 import { type BoardView, isTeammate, makeTeams } from "./team.ts";
 import { makeWaitlist } from "./waitlist.ts";
 
@@ -86,6 +86,8 @@ export class Hr extends Context.Service<
 			const laidOff = new Map<number, string>();
 			/** Rehired interns who handed in and are sticking around, by number: thread replies go in their mailbox. */
 			const lingering = new Map<number, Queue.Queue<string>>();
+			/** Working interns someone stopped with "@Intern HR !stop": their run ends, and they wait for the next reply. */
+			const stopped = new Set<number>();
 			/** The newest action token Slack sent with a mention or DM in each thread, by channel:thread_ts, for searches. */
 			const actionTokens = new Map<string, string>();
 			/** Ends a working intern's shift now, mid-task or while they linger; `because` finishes "has been let go …". */
@@ -392,7 +394,8 @@ export class Hr extends Context.Service<
 						true,
 					);
 					const work = yield* Ref.get(handedIn);
-					if (intern.rehires === 0 || !work || laidOff.has(intern.number)) break;
+					const halted = stopped.delete(intern.number);
+					if (!halted && (intern.rehires === 0 || !work || laidOff.has(intern.number))) break;
 					// A restart rejoin of an intern who handed in before it was lingering then: it picks the linger back up
 					// without posting their result or the notice again.
 					const lingeredBefore =
@@ -403,8 +406,14 @@ export class Hr extends Context.Service<
 					const followUp = next !== undefined && next !== input;
 					// An empty result means the intern answered in the thread, so its last answer stands in for it. Either is
 					// posted unless the intern already said it word for word; a "say" status line doesn't swallow a hand-in.
-					const answer = work.result.trim() ? work.result : outcome.lastAnswer;
-					if (!lingeredBefore && answer?.trim() && !relayedText.has(answer) && !relayedText.has(answer.trim())) {
+					const answer = work?.result.trim() ? work.result : outcome.lastAnswer;
+					if (
+						!halted &&
+						!lingeredBefore &&
+						answer?.trim() &&
+						!relayedText.has(answer) &&
+						!relayedText.has(answer.trim())
+					) {
 						yield* slack.post(intern.channel, intern.threadTs, answer, p).pipe(Effect.ignore);
 						yield* memory.remember(
 							intern.channel,
@@ -413,10 +422,18 @@ export class Hr extends Context.Service<
 							answer,
 						);
 					}
-					resultPosted = true;
+					resultPosted = !halted;
 					const mailbox = yield* Queue.unbounded<string>();
 					lingering.set(intern.number, mailbox);
-					if (!followUp && !lingeredBefore)
+					if (halted)
+						yield* slack
+							.post(
+								intern.channel,
+								intern.threadTs,
+								`:octagonal_sign: ${p.name} stopped. Reply in this thread to keep going.`,
+							)
+							.pipe(Effect.ignore);
+					else if (!followUp && !lingeredBefore)
 						yield* slack
 							.post(
 								intern.channel,
@@ -449,6 +466,18 @@ export class Hr extends Context.Service<
 				const text = event.text ?? "";
 				const user = event.user as string;
 				const threadTs = event.thread_ts ?? event.ts;
+				// "@Intern HR !stop" ends whatever is running in this thread now; replies afterwards still work (RFC i).
+				if (event.thread_ts && isStop(event.slackText ?? text, slack.botUserId)) {
+					if (!(yield* slack.confirm(event))) return;
+					for (const intern of yield* interns.inThread(event.channel, event.thread_ts))
+						if (intern.status === "working") {
+							stopped.add(intern.number);
+							yield* office.abort(intern.conversationId).pipe(Effect.ignore);
+						}
+					yield* engineers.stop(event.channel, event.thread_ts);
+					yield* slack.react(event.channel, event.ts, "octagonal_sign");
+					return;
+				}
 				// Slack's action token lets interns in this thread search; events aren't signed, so only a confirmed one counts.
 				const actionToken = event.action_token ?? event.assistant_thread?.action_token;
 				if (actionToken && (yield* slack.confirm(event))) {
@@ -734,6 +763,7 @@ export class Hr extends Context.Service<
 					if (
 						!event.user ||
 						event.bot_id ||
+						ignoredByRfc(event.text, slack.botUserId) ||
 						(event.subtype && !["thread_broadcast", "file_share"].includes(event.subtype))
 					)
 						return Effect.void;

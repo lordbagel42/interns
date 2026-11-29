@@ -99,6 +99,25 @@ export type ContextLine = {
 /**
  * Slack, as the Intern HR bot.
  */
+/** A message that starts with "##" is an aside between people: HR and interns ignore it (RFC i, rule 1). */
+export const isAside = (text: string | undefined) => (text ?? "").trimStart().startsWith("##");
+
+/**
+ * RFC i, Hack Club's guidelines for AI agents in Slack: from a message's raw text, whether HR and interns must leave it
+ * alone. A "##" aside always; a "<>" message (Slack sends it as "&lt;&gt;") or one that pings a user group, @here,
+ * @channel or @everyone, unless it also mentions Intern HR directly.
+ */
+export const ignoredByRfc = (raw: string | undefined, botUserId: string) => {
+	const text = (raw ?? "").trimStart();
+	if (isAside(text)) return true;
+	if (text.includes(`<@${botUserId}>`)) return false;
+	return /^(<>|&lt;&gt;)/.test(text) || /<!(subteam\^|here|channel|everyone)/.test(text);
+};
+
+/** "@Intern HR !stop": ends the current turn in that thread, not the conversation (RFC i, rule 2). */
+export const isStop = (raw: string | undefined, botUserId: string) =>
+	new RegExp(`^\\s*<@${botUserId}>\\s*!stop\\b`, "i").test(raw ?? "");
+
 export class Slack extends Context.Service<
 	Slack,
 	{
@@ -413,6 +432,8 @@ export class Slack extends Context.Service<
 								Effect.map((r) => [...(r.messages ?? [])].reverse() as ReadonlyArray<RawMessage>),
 							)
 					).pipe(
+						// "##" at the start of a message marks it as not for HR or interns; they never read it.
+						Effect.map((messages) => messages.filter((m) => !isAside(m.text))),
 						Effect.flatMap(toLines),
 						Effect.tapError((e) => Effect.logWarning(`could not read context: ${e.message}`)),
 						Effect.orElseSucceed(() => []),

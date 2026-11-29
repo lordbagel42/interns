@@ -258,5 +258,14 @@ export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
 				return yield* office.steer(call.conversationId, `[Slack] ${who} replied in the thread:\n${text}`);
 			});
 
-		return { consult, steer };
+		/** "@Intern HR !stop": ends the thread's engineer's current job, if they have one. */
+		const stop = (channel: string, threadTs: string) =>
+			Effect.suspend(() => {
+				const call = onCall.get(`${channel}:${threadTs}`);
+				return call?.working && call.conversationId !== undefined
+					? office.abort(call.conversationId).pipe(Effect.ignore)
+					: Effect.void;
+			});
+
+		return { consult, steer, stop };
 	});
