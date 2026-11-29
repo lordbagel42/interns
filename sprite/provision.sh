@@ -102,5 +102,10 @@ fi
 SEMOJI
 sudo chmod 0755 /usr/local/bin/semoji
 
+log "firecrawl-cli"
+# sprite/firecrawl installs it on first use otherwise, which costs the intern's first search several seconds. Keep the
+# version in step with that wrapper's.
+npm install -g --silent --prefix /home/sprite/.firecrawl-cli firecrawl-cli@1.30.0 >/dev/null 2>&1 || true
+
 touch /home/sprite/.intern-ready
 log "ready"
