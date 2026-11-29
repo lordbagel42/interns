@@ -71,13 +71,14 @@ Invent one intern who fits the conversation's vibe and the task.
 - emoji: exactly one of: ${EMOJI.join(", ")}.
 Reply with JSON only: {"name": string, "emoji": string, "quirk": string, "school": string}.`;
 
-const ReplyTriage = Schema.Struct({ to: Schema.Literals(["intern", "new", "nobody"]) });
+const ReplyTriage = Schema.Struct({ to: Schema.Literals(["intern", "new", "fire", "nobody"]) });
 
 const REPLY_PROMPT = `An AI intern is working on a task inside a Slack thread, and someone just posted in that thread. Decide who the message is for:
 - "intern": talking to the intern or about its work: a question ("wendell whats the url"), an instruction, a correction, or information it needs.
 - "new": asking for a different intern to do a separate task ("can i have an intern blow up @sam", "get another intern on this").
+- "fire": telling HR to fire, stop or dismiss this intern now ("fire ines", "ok you're done", "stop, go home", "you're fired"). Not a joke about firing someone else, and not a question like "will they get fired?".
 - "nobody": side chatter between people that needs nothing from the intern.
-When unsure between "intern" and "nobody", choose "intern". Reply with JSON only: {"to": "intern" | "new" | "nobody"}.`;
+When unsure between "intern" and "nobody", choose "intern". Reply with JSON only: {"to": "intern" | "new" | "fire" | "nobody"}.`;
 
 const TRIAGE_PROMPT = `You screen Slack messages for "Intern HR", a bot that hires a throwaway AI intern (with its own Linux computer) to do a task.
 Decide whether the message is asking an intern to do something now. "intern come fix this", "hey intern, summarize this thread", "can an intern check why CI fails" are requests. Talking about interns ("our intern program", "I was an intern at Google", "the intern did great") is not.
@@ -155,10 +156,20 @@ export class Hr extends Context.Service<
 			const lastNumber = yield* Ref.make((yield* interns.nextNumber) - 1);
 			/** When each working intern's current stint began. */
 			const stints = new Map<number, number>();
-			/** Working interns someone let go to make room; their shift ends without blame. */
-			const laidOff = new Set<number>();
+			/** Working interns someone let go early, with why for the pink slip; their shift ends without blame. */
+			const laidOff = new Map<number, string>();
 			/** Rehired interns who handed in and are sticking around, by number: thread replies go in their mailbox. */
 			const lingering = new Map<number, Queue.Queue<string>>();
+			/** Ends a working intern's shift now, mid-task or while they linger; `because` finishes "has been let go …". */
+			const dismiss = (intern: Intern, because: string) =>
+				Effect.gen(function* () {
+					laidOff.set(intern.number, because);
+					yield* office.abort(intern.conversationId).pipe(Effect.ignore);
+					// A lingering intern has no run to abort; wake them so they leave now.
+					const mailbox = lingering.get(intern.number);
+					if (mailbox) yield* Queue.offer(mailbox, "");
+					yield* Effect.logInfo(`${badge(personaOf(intern))} let go ${because}`);
+				});
 			/** Open waitlist messages, by the one-time code in their buttons. */
 			const waiting = new Map<string, { userId: string; channel: string; ts: string }>();
 			const withSeat = <A, E, R>(work: Effect.Effect<A, E, R>) =>
@@ -295,6 +306,7 @@ export class Hr extends Context.Service<
 				resultPosted = false,
 			) {
 				const p = personaOf(intern);
+				const letGoBecause = laidOff.get(intern.number);
 				const layoff = laidOff.delete(intern.number);
 				const mood: Mood = work?.mood ?? (outcome.ok || layoff ? "fine" : "failed");
 				const result =
@@ -307,9 +319,7 @@ export class Hr extends Context.Service<
 					yield* slack.post(intern.channel, intern.threadTs, result, p).pipe(Effect.ignore);
 					yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, result);
 				}
-				const pinkSlip = layoff
-					? `:no_entry: *${badge(p)} has been let go to make room for another intern.*`
-					: firing(p, mood);
+				const pinkSlip = layoff ? `:no_entry: *${badge(p)} has been let go ${letGoBecause}.*` : firing(p, mood);
 				yield* slack.post(intern.channel, intern.threadTs, pinkSlip).pipe(Effect.ignore);
 				yield* slack.post(intern.channel, intern.threadTs, `_${lastWords}_`, p).pipe(Effect.ignore);
 				yield* office.fire(intern.sprite);
@@ -807,6 +817,18 @@ export class Hr extends Context.Service<
 							.pipe(Effect.orElseSucceed(() => ({ to: "intern" as const })));
 						yield* Effect.logInfo(`reply in ${badge(personaOf(intern))}'s thread from ${who}: ${to}`);
 						if (to === "nobody") return;
+						if (to === "fire") {
+							// Only whoever hired them (or raygen) gets to end someone else's internship.
+							if (who !== intern.requester && user !== MAINTAINER) {
+								yield* slack
+									.post(event.channel, threadTs, `Only ${intern.requester}, who hired ${intern.name}, can fire them.`)
+									.pipe(Effect.ignore);
+								return;
+							}
+							yield* dismiss(intern, `by ${who}`);
+							yield* slack.react(event.channel, event.ts, "wave");
+							return;
+						}
 						if (to === "intern") {
 							const role = who === intern.requester ? "the person who hired you" : "someone else in the thread";
 							const mailbox = lingering.get(intern.number);
@@ -931,14 +953,9 @@ export class Hr extends Context.Service<
 						const intern = yield* interns.byNumber(number);
 						if (Option.isNone(intern) || intern.value.status !== "working") return;
 						waiting.delete(nonce);
-						laidOff.add(number);
 						const who = badge(personaOf(intern.value));
 						yield* slack.update(offer.channel, offer.ts, `<@${userId}> let ${who} go to make room. Onboarding now.`);
-						yield* office.abort(intern.value.conversationId);
-						// A lingering intern has no run to abort; wake them so they leave now.
-						const mailbox = lingering.get(number);
-						if (mailbox) yield* Queue.offer(mailbox, "");
-						yield* Effect.logInfo(`${userId} let ${who} go`);
+						yield* dismiss(intern.value, "to make room for another intern");
 					}).pipe(
 						Effect.catchCause((cause) => Effect.logError("letting an intern go failed", cause)),
 						Effect.forkDetach(),
