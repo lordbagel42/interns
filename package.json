@@ -1,0 +1,33 @@
+{
+	"name": "disposable-interns",
+	"private": true,
+	"type": "module",
+	"description": "hey intern, <task>. A fresh intern does it in its own Fly Sprite, then gets fired.",
+	"engines": {
+		"node": ">=24"
+	},
+	"packageManager": "pnpm@10.24.0",
+	"scripts": {
+		"start": "node src/main.ts",
+		"check": "tsc --noEmit",
+		"lint": "biome check .",
+		"format": "biome check --write ."
+	},
+	"dependencies": {
+		"@earendil-works/chord": "1.7.0",
+		"@earendil-works/pi-ai": "1.7.0",
+		"@earendil-works/pi-durable": "1.7.0",
+		"@earendil-works/pi-schema": "1.7.0",
+		"@effect/platform-node": "4.1.7",
+		"@effect/sql-sqlite-node": "4.1.7",
+		"@fly/sprites": "0.2.5",
+		"@flydotio/pi-durable-sprites": "0.1.0",
+		"@slack/web-api": "8.5.0",
+		"effect": "4.1.7"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^2.6.9",
+		"@types/node": "^24.19.4",
+		"typescript": "^5.9.3"
+	}
+}
