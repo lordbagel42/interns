@@ -22,7 +22,7 @@ import { planBlocks, watchLink } from "./progress.ts";
 import { type ContextLine, type MessageEvent, Slack } from "./slack.ts";
 import { toolTitle } from "./timeline.ts";
 
-/** raygen's Slack user ID: their DEBUGSHARE in an intern's thread files a bug report. */
+/** raygen's Slack user ID: their BUGREPORT in an intern's thread files a bug report. */
 const MAINTAINER = "U08R4KDL6UF";
 
 /** How long one stint may run before HR lets the intern go with cause. */
@@ -258,8 +258,11 @@ export class Hr extends Context.Service<
 				yield* Effect.logInfo(`fired ${badge(p)} after ${((now - stintStart) / 1000).toFixed(1)}s (${mood})`);
 			});
 
-			/** Sends a bug report about an intern's shift (theirs, or raygen's DEBUGSHARE) with its Sprite's health to the maintainers. */
-			const report = (intern: Intern, issue: Issue, source: "intern" | "debugshare") =>
+			/**
+			 * Sends a bug report about an intern's shift with its Sprite's health to the maintainers: the intern's own, or
+			 * raygen's BUGREPORT, whose `instructions` are raygen's words for the maintainers.
+			 */
+			const report = (intern: Intern, issue: Issue, source: "intern" | "bugreport", instructions?: string) =>
 				Effect.gen(function* () {
 					if (Option.isNone(feedbackUrl)) return undefined;
 					const id = `intern-bug-${randomUUID().slice(0, 8)}`;
@@ -270,6 +273,7 @@ export class Hr extends Context.Service<
 					const body = {
 						id,
 						source,
+						instructions,
 						title: issue.title.slice(0, 200),
 						details: issue.details.slice(-8000),
 						intern: badge(personaOf(intern)),
@@ -551,18 +555,20 @@ export class Hr extends Context.Service<
 				let newRequest = false;
 				if (event.thread_ts) {
 					const current = yield* interns.byThread(event.channel, event.thread_ts);
-					// raygen's DEBUGSHARE in an intern's thread is a bug report about Intern HR itself, not a message to the intern.
-					if (Option.isSome(current) && user === MAINTAINER && /\bDEBUGSHARE\b/.test(text)) {
+					// raygen's BUGREPORT in an intern's thread is a bug report about Intern HR itself, not a message to the intern.
+					if (Option.isSome(current) && user === MAINTAINER && /\bBUGREPORT\b/.test(text)) {
 						if (!(yield* slack.confirm(event))) return;
 						const lines = yield* slack.context(event.channel, event.thread_ts);
-						const note = text.replace(/\bDEBUGSHARE\b/g, "").trim();
+						// Everything after the keyword is raygen's instructions for whoever fixes it.
+						const note = text.replace(/\bBUGREPORT\b:?/g, "").trim();
 						const id = yield* report(
 							current.value,
 							{
-								title: `DEBUGSHARE from raygen${note ? `: ${note.split("\n")[0]?.slice(0, 150)}` : ""}`,
-								details: `raygen wrote in the intern's Slack thread: "${text}"\n\nThe thread, oldest first:\n${transcript(lines.slice(-40))}`,
+								title: `BUGREPORT from raygen${note ? `: ${note.split("\n")[0]?.slice(0, 150)}` : ""}`,
+								details: `The intern's Slack thread, oldest first:\n${transcript(lines.slice(-40))}`,
 							},
-							"debugshare",
+							"bugreport",
+							note.slice(0, 4000) || undefined,
 						);
 						yield* slack.react(event.channel, event.ts, id ? "bug" : "x");
 						return;
