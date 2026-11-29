@@ -193,7 +193,8 @@ export class Hr extends Context.Service<
 								}),
 								(s) => {
 									relayed.add(s.id);
-									if (s.kind !== "text" || quiet) return Effect.void;
+									// "Now the hiring side:" before a tool call is narration; the transcript page keeps it.
+									if (s.kind !== "text" || quiet || s.aside) return Effect.void;
 									return post(s.text);
 								},
 								{ discard: true },

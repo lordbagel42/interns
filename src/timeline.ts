@@ -20,6 +20,8 @@ export type Step =
 			readonly at: number;
 			readonly text: string;
 			readonly turn?: Turn;
+			/** Text written in the same turn as a tool call: the model narrating its next step, not talking to the thread. */
+			readonly aside?: boolean;
 	  }
 	| {
 			readonly kind: "tool";
@@ -70,11 +72,12 @@ export const toSteps = (entries: ReadonlyArray<EntryRecord>): ReadonlyArray<Step
 		if (message.role === "user") steps.push({ kind: "input", id, at, text: textOf(message.content) });
 		else if (message.role === "assistant" && Array.isArray(message.content)) {
 			const first = steps.length;
+			const aside = message.content.some((part) => part.type === "toolCall");
 			message.content.forEach((part, i) => {
 				if (part.type === "thinking" && "thinking" in part && part.thinking.trim())
 					steps.push({ kind: "thinking", id: `${id}.${i}`, at, text: part.thinking.trim() });
 				else if (part.type === "text" && "text" in part && part.text.trim())
-					steps.push({ kind: "text", id: `${id}.${i}`, at, text: part.text.trim() });
+					steps.push({ kind: "text", id: `${id}.${i}`, at, text: part.text.trim(), ...(aside ? { aside } : {}) });
 				else if (part.type === "toolCall" && "name" in part) {
 					calls.set(part.id, steps.length);
 					steps.push({
