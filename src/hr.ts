@@ -102,6 +102,7 @@ When unsure between "intern" and "nobody", choose "intern". Reply with JSON only
 
 const TRIAGE_PROMPT = `You screen Slack messages for "Intern HR", a bot that hires a throwaway AI intern (with its own Linux computer) to do a task.
 Decide whether the message is asking an intern to do something now. "intern come fix this", "hey intern, summarize this thread", "can an intern check why CI fails" are requests. Talking about interns ("our intern program", "I was an intern at Google", "the intern did great") is not.
+A message that mentions @Intern HR is a request only when it asks for something. A bare mention, a greeting, thanks, or talk about the bot is not.
 If it is a request, restate the task in one or two plain sentences, resolving words like "this" from the conversation when you can.
 Also decide how many interns they ask for: 1, unless the message asks for several to work together ("get 3 interns on this", "a team of interns", "two interns build this"). At most ${MAX_TEAM}.
 Reply with JSON only: {"for_intern": boolean, "task": string, "team": number}. Use "" for task when for_intern is false.`;
@@ -1345,19 +1346,27 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 					.json(
 						Triage,
 						TRIAGE_PROMPT,
-						`Conversation (oldest first):\n${transcript(lines)}\n\nMessage to screen:\n${text}`,
+						`Conversation (oldest first):\n${transcript(lines)}\n\nMessage to screen:\n${text.replaceAll(`<@${slack.botUserId}>`, "@Intern HR")}`,
 					)
-					.pipe(Effect.orElseSucceed(() => ({ for_intern: direct, task: text, team: 1 })));
+					// Without a screening, nobody gets hired: a direct ask gets the question below instead.
+					.pipe(Effect.orElseSucceed(() => ({ for_intern: false, task: "", team: 1 })));
 				yield* Effect.logInfo(
 					`triaged ${event.channel}:${event.ts} in ${((Date.now() - seen) / 1000).toFixed(1)}s: ${triage.for_intern}`,
 				);
-				if (!triage.for_intern && !direct) return yield* release;
+				const task = triage.task.trim();
+				// A mention alone does not hire anyone: an intern needs a task. Someone who asked directly gets a question back.
+				if (!triage.for_intern || !task) {
+					if (direct && canHire(user, hireUsers))
+						yield* slack
+							.post(event.channel, threadTs, "What do you need an intern to do? Mention me again with the task.")
+							.pipe(Effect.ignore);
+					return yield* release;
+				}
 				if (!canHire(user, hireUsers)) {
 					yield* Effect.logInfo(`refused a hire by ${user}: not on HIRE_USERS`);
 					return yield* release;
 				}
 				const requester = yield* slack.userName(user);
-				const task = triage.task || text;
 				const size = Math.min(MAX_TEAM, Math.max(1, Math.round(triage.team ?? 1)));
 				const seated = yield* waitlist(event.channel, threadTs, user);
 				yield* withSeat(Effect.andThen(seated, hire(event, threadTs, requester, task, size))).pipe(
