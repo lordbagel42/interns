@@ -4,9 +4,9 @@ import { Config, Context, Effect, Layer, Option, type Redacted } from "effect";
 /**
  * Who may hire or rehire an intern when HIRE_USERS is not set: raygen, niko and Parker Rupe.
  * raygen's ID is the raygen ID that MAINTAINER in hr.ts also uses.
- * TODO: niko and Parker Rupe need their Slack user IDs. Find them with the Slack members API, then add them here.
+ * niko gave the other two IDs in the Slack thread. They are in the order niko wrote them.
  */
-const HIRE_USERS_DEFAULT = "U08R4KDL6UF";
+const HIRE_USERS_DEFAULT = "U08R4KDL6UF,U08SF8MVC82,U08SPJPNKDZ";
 
 /** Everything the front desk reads from its environment. */
 export class AppConfig extends Context.Service<
