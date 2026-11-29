@@ -147,10 +147,24 @@ export const hello = (p: Persona) =>
 
 export const welcomeBack = (p: Persona) =>
 	pick([
-		`oh! you rehired me?? wow ok. hi again. i still have my lanyard :${p.emoji}:`,
+		`oh! you rehired me?? wow ok. hi again :${p.emoji}:`,
 		`${p.name} is BACK. i knew the exit interview went well :${p.emoji}:`,
-		`hi. it's me. ${p.name}. i kept my desk plant alive just in case :${p.emoji}:`,
+		`hi. it's me. ${p.name}. my badge still scans, somehow :${p.emoji}:`,
+		`round two. ${p.name} reporting for duty :${p.emoji}:`,
+		`they let me back in the building. ${p.name}, at your service :${p.emoji}:`,
+		`${p.name} again. i didn't even clean out my desk :${p.emoji}:`,
 	]);
+
+/** Last words for an intern who never handed in their own. */
+export const fallbackLastWords = (mood: Mood) =>
+	mood === "failed"
+		? pick(["i was so close.", "it worked on my machine.", "tell them i tried."])
+		: pick([
+				"it was an honor.",
+				"see you at the next standup, maybe.",
+				"i'll show myself out.",
+				"badge's on the desk.",
+			]);
 
 export const onboarding = () =>
 	pick([

@@ -1,7 +1,16 @@
 import type { EntryRecord } from "@earendil-works/pi-durable";
 
 /** What one model turn cost. It rides on the first step that turn produced. */
-export type Turn = { readonly model: string; readonly tokens: number; readonly cost: number };
+export type Turn = {
+	readonly model: string;
+	readonly tokens: number;
+	readonly cost: number;
+	readonly input?: number;
+	readonly output?: number;
+	readonly cacheRead?: number;
+	/** From the request starting to the response ending. */
+	readonly durationMs?: number;
+};
 
 /** One thing an intern did, in the order it happened: what it was told, thought, said, and ran. */
 export type Step =
@@ -38,7 +47,7 @@ type Message = {
 	timestamp?: number;
 	model?: string;
 	responseModel?: string;
-	usage?: { totalTokens?: number; cost?: { total?: number } };
+	usage?: { totalTokens?: number; input?: number; output?: number; cacheRead?: number; cost?: { total?: number } };
 };
 
 const textOf = (content: Message["content"]) =>
@@ -88,6 +97,10 @@ export const toSteps = (entries: ReadonlyArray<EntryRecord>): ReadonlyArray<Step
 						model: message.responseModel ?? message.model ?? "",
 						tokens: message.usage.totalTokens ?? 0,
 						cost: message.usage.cost?.total ?? 0,
+						input: message.usage.input,
+						output: message.usage.output,
+						cacheRead: message.usage.cacheRead,
+						durationMs: message.durationMs,
 					},
 				};
 		} else if (message.role === "toolResult" && message.toolCallId) {
@@ -127,4 +140,54 @@ export const toolTitle = (name: string, args: unknown) => {
 		default:
 			return clip(name.replaceAll("_", " "), 90);
 	}
+};
+
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+const oneLine = (s: string, n: number) => clip(s.replace(/\s+/g, " ").trim(), n);
+
+/** One step as a line of an intern's own history, for the my_history tool. */
+export const describeStep = (s: Step) => {
+	const when = new Date(s.at).toISOString().slice(11, 19);
+	if (s.kind !== "tool") return `[${when}] ${s.kind}: ${oneLine(s.text, 600)}`;
+	const took = s.durationMs === undefined ? "" : ` in ${seconds(s.durationMs)}`;
+	return `[${when}] tool ${s.name} (${s.status}${took}) ${oneLine(JSON.stringify(s.args ?? {}), 300)} → ${oneLine(s.output ?? "", 500)}`;
+};
+
+/** What an intern's conversation shows about its model, speed, cost and tool use, for the my_stats tool. */
+export const statsOf = (steps: ReadonlyArray<Step>) => {
+	const turns = steps.flatMap((s) => (s.turn ? [s.turn] : []));
+	const sum = (f: (t: Turn) => number | undefined) => turns.reduce((n, t) => n + (f(t) ?? 0), 0);
+	const models = new Map<string, number>();
+	for (const t of turns) models.set(t.model || "unknown", (models.get(t.model || "unknown") ?? 0) + 1);
+	const timed = turns.filter((t) => t.durationMs && t.output !== undefined) as Array<
+		Turn & { durationMs: number; output: number }
+	>;
+	const rate = (t: { durationMs: number; output: number }) => t.output / (t.durationMs / 1000);
+	const rates = timed.map(rate).sort((a, b) => a - b);
+	const median = (xs: number[]) => xs[Math.floor(xs.length / 2)] ?? 0;
+	const last = timed.at(-1);
+	const tools = steps.filter((s) => s.kind === "tool");
+	const counts = new Map<string, number>();
+	for (const t of tools) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);
+	const slowest = tools
+		.filter((t) => t.durationMs !== undefined)
+		.sort((a, b) => (b.durationMs ?? 0) - (a.durationMs ?? 0))
+		.slice(0, 3);
+	const errors = tools.filter((t) => t.status === "error");
+	return [
+		`Model turns: ${turns.length}. Served by: ${[...models].map(([m, n]) => `${m} (${n})`).join(", ") || "unknown"}.`,
+		`Tokens: ${sum((t) => t.input).toLocaleString("en-US")} in (${sum((t) => t.cacheRead).toLocaleString("en-US")} from cache), ${sum((t) => t.output).toLocaleString("en-US")} out, ${sum((t) => t.tokens).toLocaleString("en-US")} total. Cost: $${sum((t) => t.cost).toFixed(4)}.`,
+		timed.length
+			? `Speed (output tokens per second of response time, including time to first token): last turn ${rate(last as (typeof timed)[number]).toFixed(1)} tok/s (${last?.output} tokens in ${seconds(last?.durationMs ?? 0)}), median ${median(rates).toFixed(1)}, range ${rates[0]?.toFixed(1)}–${rates.at(-1)?.toFixed(1)} over ${timed.length} turns. Median response time ${seconds(median(timed.map((t) => t.durationMs).sort((a, b) => a - b)))}.`
+			: "Speed: no timed turns recorded yet.",
+		`Tool calls: ${tools.length} (${[...counts]
+			.sort((a, b) => b[1] - a[1])
+			.map(([n, c]) => `${n} ×${c}`)
+			.join(
+				", ",
+			)}). Errors: ${errors.length}${errors.length ? ` (latest: ${errors.at(-1)?.kind === "tool" ? errors.at(-1)?.name : ""}: ${oneLine(errors.at(-1)?.output ?? "", 200)})` : ""}.`,
+		slowest.length ? `Slowest: ${slowest.map((t) => `${t.name} ${seconds(t.durationMs ?? 0)}`).join(", ")}.` : "",
+	]
+		.filter(Boolean)
+		.join("\n");
 };

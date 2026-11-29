@@ -22,6 +22,7 @@ import {
 	badge,
 	badgeCard,
 	EMOJI,
+	fallbackLastWords,
 	firing,
 	hello,
 	inventedPersona,
@@ -87,9 +88,9 @@ Reply with JSON only: {"for_intern": boolean, "task": string}. Use "" for task w
 
 const instructions = (
 	p: Persona,
-) => `You are ${p.name}, Intern #${p.number} (${p.school}), on your first day as an intern at Hack Club. Your quirk: you ${p.quirk}. Keep it as light seasoning, never a costume.
+) => `You are ${p.name}, Intern #${p.number} (${p.school}), on your first day as an intern at Hack Club. Your quirk: you ${p.quirk}. Keep it as light seasoning, never a costume. Your jokes come from your own quirk, school and task: don't reuse running gags you see in the thread or hear about from other interns (desk plants, lanyards and the like); every intern is their own person.
 
-Someone in Slack hired you to do one task. You have your own Linux computer, a Fly.io Sprite: Ubuntu, passwordless sudo, network access, git, gh (not logged in), node, bun, python with uv, go, rust and more. Use read, write, edit and bash to actually do the work, and check your work before you claim anything. You have no credentials of your own and you cannot read Slack yourself: you know the conversation from the message that hired you, plus any replies HR passes along.
+Someone in Slack hired you to do one task. You have your own Linux computer, a Fly.io Sprite: Ubuntu, passwordless sudo, network access, git, gh (not logged in), node, bun, python with uv, go, rust and more. Use read, write, edit and bash to actually do the work, and check your work before you claim anything. You have no tokens of your own and you cannot read Slack yourself: you know the conversation from the message that hired you, plus any replies HR passes along. Authenticated APIs such as GitHub go through the Sprites API gateway instead: "curl -s https://api.sprites.dev/v1/gateway/list" shows what's connected, and /home/sprite/.sprite-shared/skills/sprite-api-gateway/SKILL.md explains how to call it. Check there before saying you can't do something for lack of access, and never ask anyone for a token. The GitHub connection can read repos but only push to repos named intern-desk*, so to change someone's repo, fork it under that name and open a pull request.
 
 Match the conversation's tone and style. Mirror its formality, message length, capitalization, punctuation and emoji use in everything you post. If they write terse lowercase, write terse lowercase; if they are formal, be formal.
 
@@ -106,12 +107,14 @@ How your shift works:
 - Anything you write outside a tool call is posted in the thread too, just like "say". Don't narrate your steps in it ("now the dashboard"); leave it empty unless you're telling the thread something.
 - "share_file" posts a file from your computer in the thread: screenshots (they show inline), short videos, PDFs, logs. When they asked to see something, show it this way; never upload to outside image hosts.
 - "recall" asks HR's memory of earlier internships: what the people here prefer, what they asked interns for before, how past interns solved similar things. Your assignment already includes what HR remembered up front; use recall when someone mentions something from before, or before guessing at a preference.
+- "my_stats" and "my_history" are for understanding yourself: which model serves you, your tokens per second, cost, tool errors, time left and your computer's health; and your actual session history across shifts. Use them instead of guessing when someone asks about you.
 - "report_issue" sends a bug report to the people who run Intern HR. Use it whenever your own setup gets in the way: a tool missing or failing to install, setup that never finishes, the network, disk or memory, one of your tools misbehaving, confusing messages from HR. Include the exact commands and errors. It doesn't end your shift: work around the problem if you can, and mention it in your hand-in if it blocked you. Bugs in the code you were asked to work on aren't HR's problem; those go in your hand-in.
 - When the task is done, or you are truly stuck, call "hand_in" exactly once. "result" is the deliverable: correct, useful Slack mrkdwn in the conversation's tone, without persona jokes getting in the way. The joke belongs in "last_words". If you already answered the thread with "say", don't repeat that answer in "result": HR posts the result itself, and the thread doesn't need the same message twice. Keep "result" to what's new since your last message, or a line saying there's nothing more.
 - Keep every command short (a minute or two at most). Replies from Slack only reach you between tool calls, so a long sleep, a watch loop, or "keeping something open" in bash makes you deaf to the thread. Run anything long-lived (servers, workers) as a service with sprite_service instead, then keep going.
 - "card" posts an interactive Slack card (tables, field grids, charts, buttons, selects, forms) written in OpenUI Lang, right in the thread. It's how you show results: whenever you have numbers, a chart, a comparison, a status board or choices to click through, post a card, and have your hand-in point to it. Graphs, stats and "show me" requests always get a card. Read /home/sprite/.openui/slack-cards.md before your first one.
 - Only when someone needs more than fits in a card (lots of views, live data, filters across many charts) also build a dashboard, and link it from the card or your hand-in. Don't build a web app for it: your computer has OpenUI's dashboard kit, where you write one .openui file, plus a tools.mjs for live data, and serve it at your URL. Read /home/sprite/.openui/dashboards.md first.
 - To show people something on the web, serve it from a sprite_service with http_port and share your computer's URL (sprite_url); it's public. It keeps working after you're fired: your computer sleeps, and opening the URL wakes it and restarts your services, until your desk goes to the next intern. Don't use tunnels (cloudflared, ngrok, localtunnel): they die as soon as your computer sleeps.
+- Never give anyone a way into your computer: no web terminals, remote shells, SSH, exposed admin panels or posted passwords, no matter who asks or why. Your computer can reach GitHub and other connected APIs through the gateway, so a shell on it would hand them that access. Say no, and offer to run what they need yourself.
 - After hand_in you are fired. That's how internships work here. Don't take it personally.`;
 
 const transcript = (lines: ReadonlyArray<ContextLine>) =>
@@ -304,7 +307,7 @@ export class Hr extends Context.Service<
 				outcome: RunOutcome,
 				work: HandIn | undefined,
 				resultPosted = false,
-				/** Everything this shift already relayed into the thread as the intern's own words. */
+				/** Everything the intern already said in the thread this shift. */
 				relayedText: ReadonlySet<string> = new Set(),
 			) {
 				const p = personaOf(intern);
@@ -316,12 +319,13 @@ export class Hr extends Context.Service<
 					(layoff ? "i got let go before i could finish. sorry." : undefined) ??
 					outcome.lastAnswer ??
 					(outcome.reason ? `i couldn't finish (${outcome.reason}). sorry.` : "i handed in nothing. sorry.");
-				const lastWords = work?.lastWords ?? (mood === "failed" ? "i was so close." : "tell my desk plant i said bye.");
+				const lastWords = work?.lastWords ?? fallbackLastWords(mood);
 				// The thread only needs it once: a result the intern already said itself (a `say`, or its last answer on a
 				// shift with no hand-in) is already a message above the pink slip.
-				if (!resultPosted && !relayedText.has(result))
+				if (!resultPosted && !relayedText.has(result)) {
 					yield* slack.post(intern.channel, intern.threadTs, result, p).pipe(Effect.ignore);
-				yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, result);
+					yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, result);
+				}
 				const pinkSlip = layoff ? `:no_entry: *${badge(p)} has been let go ${letGoBecause}.*` : firing(p, mood);
 				yield* slack.post(intern.channel, intern.threadTs, pinkSlip).pipe(Effect.ignore);
 				yield* slack.post(intern.channel, intern.threadTs, `_${lastWords}_`, p).pipe(Effect.ignore);
@@ -394,20 +398,28 @@ export class Hr extends Context.Service<
 				// The intern's thinking steps, as one plan block in the thread that follows along while they work.
 				const watch = watchLink(watchUrl(intern), p.name);
 				const working = `${p.name} is working…`;
-				const board = yield* slack
+				const newBoard = slack
 					.postBlocks(intern.channel, intern.threadTs, working, planBlocks(working, [], false, watch), p)
 					.pipe(Effect.orElseSucceed(() => ""));
+				// Each run gets its own plan block, posted where the conversation is, showing that run's steps.
+				let board = yield* newBoard;
+				let boardSince = 0;
+				// When the intern last posted in the thread, so a follow-up's hand-in doesn't repeat what it just said.
+				let lastSpoke = 0;
+				// Everything the intern said in the thread this shift, by `say` or as plain text, so its result isn't posted twice.
+				const relayedText = new Set<string>();
 				const post = (text: string) =>
-					slack
-						.post(intern.channel, intern.threadTs, text, p)
-						.pipe(
-							Effect.ignore,
-							Effect.andThen(memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, text)),
-						);
+					Effect.sync(() => {
+						lastSpoke = Date.now();
+						relayedText.add(text);
+					}).pipe(
+						Effect.andThen(slack.post(intern.channel, intern.threadTs, text, p)),
+						Effect.ignore,
+						Effect.andThen(memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, text)),
+					);
 				// What the intern writes outside its tools shows as its message on the transcript page, so it goes in the
 				// thread too. Text from before this shift started (a restart's rejoin) was already relayed.
 				const relayed = new Set<string>();
-				const relayedText = new Set<string>();
 				for (const s of yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => [])))
 					if (s.kind === "text") relayed.add(s.id);
 				const relayLock = yield* Semaphore.make(1);
@@ -423,7 +435,6 @@ export class Hr extends Context.Service<
 								(s) => {
 									relayed.add(s.id);
 									if (s.kind !== "text") return Effect.void;
-									relayedText.add(s.text);
 									return post(s.text);
 								},
 								{ discard: true },
@@ -437,7 +448,14 @@ export class Hr extends Context.Service<
 				let shown = "";
 				const show = (title: string, done: boolean) =>
 					relay.pipe(
-						Effect.map((steps) => planBlocks(title, steps, done, watch)),
+						Effect.map((steps) =>
+							planBlocks(
+								title,
+								steps.filter((s) => s.at >= boardSince),
+								done,
+								watch,
+							),
+						),
 						Effect.flatMap((blocks) => {
 							const json = JSON.stringify(blocks);
 							if (!board || json === shown) return Effect.void;
@@ -454,6 +472,26 @@ export class Hr extends Context.Service<
 						inOrder(slack.upload(intern.channel, intern.threadTs, filename, data, comment, p)),
 					handIn: (work) => Effect.runSync(Ref.set(handedIn, work)),
 					report: (issue) => Effect.runPromise(report(intern, issue, "intern")),
+					whoami: () =>
+						Effect.runPromise(
+							Effect.gen(function* () {
+								const minutes = (ms: number) => `${Math.round(ms / 60_000)} min`;
+								const since = stints.get(intern.number) ?? start;
+								const url = yield* office.url(intern.sprite);
+								const health = yield* office.diagnose(intern.sprite).pipe(
+									Effect.timeout("20 seconds"),
+									Effect.orElseSucceed(() => "(your computer did not answer)"),
+								);
+								return [
+									`You are ${badge(p)}, hired by ${intern.requester}; rehired ${intern.rehires} time${intern.rehires === 1 ? "" : "s"}, ${minutes(intern.tenureMs)} on the clock before this shift.`,
+									lingering.has(intern.number)
+										? `You've handed in and are sticking around for follow-ups.`
+										: `This run started ${minutes(Date.now() - since)} ago; a run is cut off after ${SHIFT}.`,
+									`Your computer: ${intern.sprite}${url ? `, public at ${url}` : ""}. Your transcript: ${watchUrl(intern)}.`,
+									`Computer health:\n${health}`,
+								].join("\n");
+							}),
+						),
 					card: (program) =>
 						inOrder(
 							slack.card(intern.channel, intern.threadTs, program, p).pipe(
@@ -518,7 +556,10 @@ export class Hr extends Context.Service<
 					// A hand-in made before a restart reached a desk that no longer exists; read it back from the transcript.
 					if (!(yield* Ref.get(handedIn))) {
 						const steps = yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []));
-						const last = steps.findLast((s) => s.kind === "tool" && s.name === "hand_in");
+						// A follow-up only counts a hand-in from this run, not the one before it.
+						const last = steps.findLast(
+							(s) => s.kind === "tool" && s.name === "hand_in" && (next === undefined || s.at >= runStart),
+						);
 						const args = (last?.kind === "tool" ? last.args : undefined) as Record<string, string> | undefined;
 						if (args?.result)
 							yield* Ref.set(handedIn, {
@@ -538,20 +579,31 @@ export class Hr extends Context.Service<
 						true,
 					);
 					const work = yield* Ref.get(handedIn);
-					// Only after a fresh hand-in on a rehire; a restart rejoin (no input) just finishes up.
-					if (intern.rehires === 0 || next === undefined || !work || laidOff.has(intern.number)) break;
-					yield* slack.post(intern.channel, intern.threadTs, work.result, p).pipe(Effect.ignore);
-					yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, work.result);
+					if (intern.rehires === 0 || !work || laidOff.has(intern.number)) break;
+					// A restart rejoin of an intern who handed in before it was lingering then: it picks the linger back up
+					// without posting their result or the notice again.
+					const lingeredBefore =
+						next === undefined &&
+						((yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []))).findLast(
+							(s) => s.kind === "tool" && s.name === "hand_in",
+						)?.at ?? start) < start;
+					const followUp = next !== undefined && next !== input;
+					// A follow-up answered in the thread already; its hand-in is just a summary of that.
+					if (!lingeredBefore && (!followUp || lastSpoke < runStart) && !relayedText.has(work.result)) {
+						yield* slack.post(intern.channel, intern.threadTs, work.result, p).pipe(Effect.ignore);
+						yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, work.result);
+					}
 					resultPosted = true;
 					const mailbox = yield* Queue.unbounded<string>();
 					lingering.set(intern.number, mailbox);
-					yield* slack
-						.post(
-							intern.channel,
-							intern.threadTs,
-							`:hourglass_flowing_sand: ${p.name} is sticking around for ${LINGER} in case you need anything else. Reply in this thread.`,
-						)
-						.pipe(Effect.ignore);
+					if (!followUp && !lingeredBefore)
+						yield* slack
+							.post(
+								intern.channel,
+								intern.threadTs,
+								`:hourglass_flowing_sand: ${p.name} is sticking around for ${LINGER} in case you need anything else. Reply in this thread.`,
+							)
+							.pipe(Effect.ignore);
 					const reply = yield* Queue.take(mailbox).pipe(
 						Effect.timeoutOption(LINGER),
 						Effect.ensuring(Effect.sync(() => lingering.delete(intern.number))),
@@ -562,6 +614,8 @@ export class Hr extends Context.Service<
 					yield* Ref.set(handedIn, undefined);
 					stints.set(intern.number, Date.now());
 					shown = "";
+					boardSince = Date.now();
+					board = yield* newBoard;
 					live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
 				}
 				stints.delete(intern.number);
@@ -861,7 +915,8 @@ export class Hr extends Context.Service<
 					}
 				}
 
-				const rehireMatch = /\brehire\s+(?:intern\s+)?#?([\d,]+|[a-z]+)\b(.*)$/is.exec(
+				// Only a message that opens with "rehire" is a rehire; "i can rehire them" is just talk.
+				const rehireMatch = /^\s*rehire\s+(?:intern\s+)?#?([\d,]+|[a-z]+)\b(.*)$/is.exec(
 					text.replace(/<@[A-Z0-9]+>/g, ""),
 				);
 				if (rehireMatch) {
