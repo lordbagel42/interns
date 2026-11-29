@@ -27,7 +27,8 @@ search)
 	post /v2/search "{\"query\":$(json "$q"),\"limit\":$n}" |
 		python3 -c 'import json,sys
 for r in (json.load(sys.stdin).get("data") or {}).get("web") or []:
-    print("- "+(r.get("title") or "")+"\n  "+r.get("url","")+"\n  "+(r.get("description") or ""))' ;;
+    d=" ".join((r.get("description") or "").split())
+    print("- "+(r.get("title") or "")+"\n  "+r.get("url","")+"\n  "+(d[:300]+"…" if len(d)>300 else d))' ;;
 map)
 	u=$1; n=50; [ "${2:-}" = "-n" ] && n=${3:-50}
 	post /v2/map "{\"url\":$(json "$u"),\"limit\":$n}" |
