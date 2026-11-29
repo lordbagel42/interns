@@ -25,14 +25,16 @@ PGDATA=/home/sprite/.local/share/postgres
 if [ ! -s "$PGDATA/PG_VERSION" ]; then
 	mkdir -p "$PGDATA" && "$PGBIN/initdb" -D "$PGDATA" -U sprite --auth=trust >/dev/null
 fi
-sudo mkdir -p /var/run/postgresql && sudo chown sprite /var/run/postgresql
-sprite-env services create postgres --cmd "$PGBIN/postgres" --args "-D,$PGDATA,-k,/var/run/postgresql" --no-stream >/dev/null
+# /var/run is emptied on every restart, so the socket lives in the home directory; tools connect over 127.0.0.1.
+PGSOCK=/home/sprite/.local/run/postgresql
+mkdir -p "$PGSOCK"
+sprite-env services create postgres --cmd "$PGBIN/postgres" --args "-D,$PGDATA,-k,$PGSOCK" --no-stream >/dev/null
 sprite-env services create redis --cmd /usr/bin/redis-server --args "--save,,--dir,/tmp" --no-stream >/dev/null
-for _ in $(seq 1 30); do "$PGBIN/pg_isready" -q -h /var/run/postgresql && break; sleep 0.5; done
-createdb -h /var/run/postgresql sprite 2>/dev/null || true
+for _ in $(seq 1 30); do "$PGBIN/pg_isready" -q -h 127.0.0.1 && break; sleep 0.5; done
+createdb -h 127.0.0.1 sprite 2>/dev/null || true
 {
-	echo 'export PGHOST=/var/run/postgresql PGUSER=sprite'
-	echo 'export DATABASE_URL=postgres://sprite@localhost/sprite REDIS_URL=redis://localhost:6379'
+	echo 'export PGHOST=127.0.0.1 PGUSER=sprite'
+	echo 'export DATABASE_URL=postgres://sprite@127.0.0.1/sprite REDIS_URL=redis://127.0.0.1:6379'
 } >> /home/sprite/.bashrc
 
 log "headless chromium"

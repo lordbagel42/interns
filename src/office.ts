@@ -221,7 +221,15 @@ export class Office extends Context.Service<
 			const createSprite = (name: string) =>
 				Effect.tryPromise({
 					try: async () => {
-						await client.createSprite(name);
+						await client.createSprite(name, {
+							// The bash tool's shells don't read ~/.bashrc, so the database settings also live on the Sprite.
+							environment: {
+								PGHOST: "127.0.0.1",
+								PGUSER: "sprite",
+								DATABASE_URL: "postgres://sprite@127.0.0.1/sprite",
+								REDIS_URL: "redis://127.0.0.1:6379",
+							},
+						});
 						await provision(name);
 					},
 					catch: (e) =>
