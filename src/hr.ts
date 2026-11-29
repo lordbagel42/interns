@@ -23,7 +23,7 @@ import { decodeTrigger, describeWait, encodeTrigger, parseLeave } from "./leave.
 import { makeLeaves } from "./leaves.ts";
 import { Llm } from "./llm.ts";
 import { Memory } from "./memory.ts";
-import { type HandIn, Office, type RunOutcome, type Desk as Tools } from "./office.ts";
+import { type HandIn, Office, type OfficeError, type RunOutcome, type Desk as Tools } from "./office.ts";
 import { makeOnboarding } from "./onboarding.ts";
 import { badge, type Mood } from "./persona.ts";
 import { planBlocks, watchLink } from "./progress.ts";
@@ -135,7 +135,7 @@ export class Hr extends Context.Service<
 
 			const fire = yield* makeFiring({ laidOff, roster, exitInterview });
 			// Hiring starts shifts and shifts hire teammates, so hiring reaches shift (defined below) at call time.
-			const { hire, rehire, hireTeammate } = yield* makeHiring({
+			const { hire, rehire, hireTeammate, findFormer } = yield* makeHiring({
 				watchUrl,
 				nextNumber,
 				cast,
@@ -381,20 +381,24 @@ export class Hr extends Context.Service<
 				);
 
 				const run = (input: string | undefined) =>
-					(input !== undefined
-						? office.work(intern.conversationId, input, desk)
-						: office.work(intern.conversationId, undefined, desk).pipe(
-								Effect.flatMap((resumed) =>
-									Effect.gen(function* () {
-										if ((yield* Ref.get(handedIn)) || (yield* handedInThisStint)) return resumed;
-										yield* Effect.logInfo(`putting ${badge(p)} back to work after a restart`);
-										return yield* office.work(intern.conversationId, BACK_FROM_RESTART, desk);
-									}),
+					clocked(
+						input !== undefined
+							? office.work(intern.conversationId, input, desk)
+							: office.work(intern.conversationId, undefined, desk).pipe(
+									Effect.flatMap((resumed) =>
+										Effect.gen(function* () {
+											if ((yield* Ref.get(handedIn)) || (yield* handedInThisStint)) return resumed;
+											yield* Effect.logInfo(`putting ${badge(p)} back to work after a restart`);
+											return yield* office.work(intern.conversationId, BACK_FROM_RESTART, desk);
+										}),
+									),
 								),
-							)
-					).pipe(
-						(work) =>
-							onShiftClock(work, office.listening(intern.conversationId).pipe(Effect.orElseSucceed(() => false)), {
+					);
+				// A run's work on the shift clock; a front desk shutting down leaves the intern on the clock for the rejoin.
+				function clocked(work: Effect.Effect<RunOutcome, OfficeError>) {
+					return work.pipe(
+						(w) =>
+							onShiftClock(w, office.listening(intern.conversationId).pipe(Effect.orElseSucceed(() => false)), {
 								// What is left of this run's clock, with a minute's grace for a run a restart rejoins late in it.
 								shiftMs: Math.max(60_000, SHIFT_MS - (Date.now() - (stints.get(intern.number) ?? start))),
 								waiting: Effect.logInfo(`${badge(p)} is listening for a GitHub event; the shift clock waits`),
@@ -410,6 +414,17 @@ export class Hr extends Context.Service<
 									}),
 						),
 					);
+				}
+				// A Slack reply steered in just as the intern handed in starts a new turn after their run ended. HR waits that
+				// turn out with the desk still open, instead of leaving the intern working with no one listening.
+				const steeredAfterHandIn = (since: number) =>
+					office.timeline(intern.conversationId).pipe(
+						Effect.map((steps) => {
+							const last = steps.findLastIndex((s) => s.kind === "tool" && s.name === "hand_in");
+							return last >= 0 && steps.slice(last + 1).some((s) => s.kind === "input" && s.at >= since);
+						}),
+						Effect.orElseSucceed(() => false),
+					);
 				// A rehired intern who handed in sticks around for a while: a reply in the thread puts them back to work.
 				let next = input;
 				let resultPosted = false;
@@ -418,6 +433,8 @@ export class Hr extends Context.Service<
 					const runStart = next === undefined ? start : Date.now();
 					const saidBefore = relayedText.size;
 					outcome = yield* run(next);
+					while (!stopped.has(intern.number) && !laidOff.has(intern.number) && (yield* steeredAfterHandIn(runStart)))
+						outcome = yield* clocked(office.work(intern.conversationId, undefined, desk));
 					yield* Fiber.interrupt(live);
 					// A hand-in made before a restart reached a desk that no longer exists; read it back from the transcript.
 					if (!(yield* Ref.get(handedIn))) {
@@ -721,23 +738,12 @@ export class Hr extends Context.Service<
 						return yield* decide("rehire refused: not on HIRE_USERS");
 					}
 					const who = (rehireMatch[1] as string).replaceAll(",", "");
-					const found = /^\d+$/.test(who)
-						? Option.toArray(yield* interns.byNumber(Number(who)))
-						: yield* interns.byName(who);
-					if (found.length === 0) {
-						yield* slack.post(event.channel, threadTs, `HR has no record of an intern called "${who}".`);
-						return yield* decide(`rehire: no intern called ${who}`);
+					const lookup = yield* findFormer(who);
+					if (!("former" in lookup)) {
+						yield* slack.post(event.channel, threadTs, lookup.say).pipe(Effect.ignore);
+						return yield* decide(lookup.why);
 					}
-					if (found.length > 1) {
-						const options = found.map((i) => `\`rehire #${i.number}\` (${i.jobTitle ?? "no record"})`).join(", ");
-						yield* slack.post(event.channel, threadTs, `Several former interns go by ${who}. Specify: ${options}`);
-						return yield* decide(`rehire: several interns called ${who}`);
-					}
-					const former = found[0] as Intern;
-					if (former.status === "working") {
-						yield* slack.post(event.channel, threadTs, `${badge(personaOf(former))} is already on the clock.`);
-						return yield* decide(`rehire: ${badge(personaOf(former))} is already working`);
-					}
+					const former = lookup.former as Intern;
 					yield* decide(`rehiring ${badge(personaOf(former))}`);
 					const requester = yield* slack.userName(user);
 					const seated = yield* waitlist(event.channel, threadTs, user);

@@ -1,4 +1,4 @@
-import { Effect, Fiber, Semaphore } from "effect";
+import { Effect, Fiber, Option, Semaphore } from "effect";
 import { assignment, coordinatorBrief, teammateBrief } from "./briefs.ts";
 import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
 import { Mailroom } from "./mailroom.ts";
@@ -333,5 +333,26 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 			yield* shift({ ...intern, rehires: former.rehires + 1 }, `${input}${remembered}`);
 		});
 
-		return { hire, rehire, hireTeammate };
+		/** Who "rehire <who>" (a name or a number) means, or why it is nobody HR can rehire: a line for the thread and the log. */
+		const findFormer = (who: string) =>
+			Effect.gen(function* () {
+				const found = /^\d+$/.test(who)
+					? Option.toArray(yield* interns.byNumber(Number(who)))
+					: yield* interns.byName(who);
+				if (found.length === 0)
+					return { say: `HR has no record of an intern called "${who}".`, why: `rehire: no intern called ${who}` };
+				if (found.length > 1) {
+					const options = found.map((i) => `\`rehire #${i.number}\` (${i.jobTitle ?? "no record"})`).join(", ");
+					return {
+						say: `Several former interns go by ${who}. Specify: ${options}`,
+						why: `rehire: several called ${who}`,
+					};
+				}
+				const former = found[0] as Intern;
+				if (former.status === "working")
+					return { say: `${badge(personaOf(former))} is already on the clock.`, why: "rehire: already working" };
+				return { former };
+			});
+
+		return { hire, rehire, hireTeammate, findFormer };
 	});
