@@ -19,6 +19,9 @@ sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
 log "pnpm"
 npm install -g pnpm >/dev/null 2>&1
 sudo ln -sf "$(npm prefix -g)/bin/pnpm" /usr/local/bin/pnpm
+# pnpm 12 fails an install (ERR_PNPM_IGNORED_BUILDS) when it skips a dependency's build script; a desk is disposable and
+# runs the repo's code anyway, so let installs run them.
+pnpm config set --global dangerously-allow-all-builds true >/dev/null
 
 log "postgres"
 PGBIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)
