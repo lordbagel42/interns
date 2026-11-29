@@ -28,7 +28,7 @@ const NAMES = [
 	"Cassius",
 ];
 const TITLES = ["Senior Staff Engineer", "Principal Engineer", "Staff Engineer III", "Senior Principal Architect"];
-/** Big problems get the stronger model, and someone with the title to match. */
+/** Big problems get someone with a grander title. */
 const BIG_TITLES = ["Distinguished Engineer", "Engineering Fellow", "Chief Architect"];
 const EMOJI = ["monocle_face", "crown", "tophat", "wine_glass", "gem", "trophy"];
 const QUIRKS = [
@@ -119,10 +119,10 @@ export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
 		>();
 
 		/** Claude, in character, in one shot: the fallback when the engineer agent cannot run. */
-		const answer = (token: Redacted.Redacted, e: Persona, question: string, context: string, big: boolean) =>
+		const answer = (token: Redacted.Redacted, e: Persona, question: string, context: string) =>
 			Effect.tryPromise(() =>
 				askClaude(Redacted.value(token), {
-					model: big ? "claude-opus-5-5" : "claude-sonnet-5-5",
+					model: "claude-opus-5-5",
 					system: `Here you play ${e.name}, ${e.title} at Hack Club's Intern HR (${e.school}). An AI intern is stuck; you see only what they send. You are a little condescending (quirk: ${e.quirk}), but give a direct, correct answer: the cause, the fix and the exact commands or code. Write the technical part in ASD-STE100 Simplified Technical English.`,
 					content: `${question}\n\n${context}`.trim(),
 					maxTokens: 4000,
@@ -182,7 +182,8 @@ export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
 							}),
 				);
 				yield* Effect.logInfo(`${badge(e)} called in for ${intern.name} (Intern #${intern.number})`);
-				const model = { provider: CLAUDE_PROVIDER, modelId: big || call.big ? "claude-opus-5-5" : "claude-sonnet-5-5" };
+				// Opus for every engineer: in a timed review it caught what Sonnet caught in fewer turns (67 s against 89 to 108 s).
+				const model = { provider: CLAUDE_PROVIDER, modelId: "claude-opus-5-5" };
 				const conversationId =
 					call.conversationId ??
 					(yield* office
@@ -238,7 +239,7 @@ export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
 						yield* Effect.logWarning(`engineer agent failed for ${intern.name}: ${String(err)}`);
 						const e = onCall.get(`${intern.channel}:${intern.threadTs}`)?.persona ?? newEngineer(big);
 						if (Option.isNone(claudeToken)) return "The senior engineer is unavailable. Solve it yourself.";
-						return yield* answer(claudeToken.value, e, question, context, big).pipe(
+						return yield* answer(claudeToken.value, e, question, context).pipe(
 							Effect.tap((text) =>
 								slack.post(intern.channel, intern.threadTs, text.slice(0, 3500), e).pipe(Effect.ignore),
 							),
