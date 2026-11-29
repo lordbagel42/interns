@@ -48,6 +48,10 @@ const MAINTAINER = "U08R4KDL6UF";
 /** BUGREPORT works for raygen plus anyone in BUGREPORT_USERS; "maintainer" below means either. */
 const canBugreport = (user: string, extra: ReadonlyArray<string>) => user === MAINTAINER || extra.includes(user);
 
+/** An empty HIRE_USERS list leaves the door open; a filled one adds raygen plus the IDs it names. */
+const canHire = (user: string, extra: ReadonlyArray<string>) =>
+	extra.length === 0 || user === MAINTAINER || extra.includes(user);
+
 /** HR's wording at the start of each stint's assignment; steers are inputs too, so the timeline is split on this. */
 const STINT_START = /What HR understood the task to be|You've been rehired/;
 
@@ -187,7 +191,7 @@ export class Hr extends Context.Service<
 	static readonly layer = Layer.effect(
 		Hr,
 		Effect.gen(function* () {
-			const { maxInterns, publicUrl, feedbackUrl, bugreportUsers, dataDir } = yield* AppConfig;
+			const { maxInterns, publicUrl, feedbackUrl, bugreportUsers, hireUsers, dataDir } = yield* AppConfig;
 			/** Teams' channels and task lists, on the front desk's volume. Interns reach it only through their tools. */
 			const teamBoard = openBoard({ backend: local({ dir: `${dataDir}/board` }) });
 			const watchUrl = (i: Intern) => `${publicUrl}/interns/${i.viewKey}`;
@@ -1130,6 +1134,13 @@ export class Hr extends Context.Service<
 				);
 				if (rehireMatch) {
 					if (!(yield* slack.confirm(event))) return;
+					if (!canHire(user, hireUsers)) {
+						yield* Effect.logInfo(`refused a rehire by ${user}: not on HIRE_USERS`);
+						yield* slack
+							.post(event.channel, threadTs, "Only people on the hire list can start an intern. Ask raygen to add you.")
+							.pipe(Effect.ignore);
+						return;
+					}
 					const who = (rehireMatch[1] as string).replaceAll(",", "");
 					const found = /^\d+$/.test(who)
 						? Option.toArray(yield* interns.byNumber(Number(who)))
@@ -1195,6 +1206,10 @@ export class Hr extends Context.Service<
 					`triaged ${event.channel}:${event.ts} in ${((Date.now() - seen) / 1000).toFixed(1)}s: ${triage.for_intern}`,
 				);
 				if (!triage.for_intern && !direct) return yield* release;
+				if (!canHire(user, hireUsers)) {
+					yield* Effect.logInfo(`refused a hire by ${user}: not on HIRE_USERS`);
+					return yield* release;
+				}
 				const requester = yield* slack.userName(user);
 				const task = triage.task || text;
 				const size = Math.min(MAX_TEAM, Math.max(1, Math.round(triage.team ?? 1)));
