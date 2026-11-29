@@ -150,6 +150,10 @@ export class Office extends Context.Service<
 		brief(conversationId: number, instructions: string): Effect.Effect<void, OfficeError>;
 		/** The desk's public URL, which wakes the Sprite and reaches the intern's http_port service. */
 		url(sprite: string): Effect.Effect<string | undefined>;
+		/** Whether the intern is still waiting on a GitHub subscription, which keeps their shift clock from ending. */
+		listening(conversationId: number): Effect.Effect<boolean>;
+		/** Stops every GitHub subscription the intern started. */
+		stopWatches(conversationId: number): Effect.Effect<void>;
 		/** Lets go of the Sprite's connection so it can sleep. Its files stay until the desk goes to someone else. */
 		fire(sprite: string): Effect.Effect<void>;
 		/** Setup progress, load, disk and memory of a Sprite, as text for a bug report. */
@@ -372,7 +376,7 @@ export class Office extends Context.Service<
 
 			const watchGithub = defineTool({
 				name: "github_watch",
-				description: `Listen for new GitHub events in a repo and get each one as a [GitHub] message between your tool calls: new comments on issues and pull requests, new or updated issues, new or updated pull requests. Read-only and polled every ${"15"} seconds; no webhook and no token on your computer. A subscription lasts until you hand in, until you call github_unwatch, or until it runs out.`,
+				description: `Listen for new GitHub events in a repo and get each one as a [GitHub] message between your tool calls: new comments on issues and pull requests, new or updated issues, new or updated pull requests. Read-only and polled every ${"15"} seconds; no webhook and no token on your computer. While a subscription is running your shift clock waits for it instead of ending your turn, so waiting for a comment isn't wasted time. It lasts until you call github_unwatch, until it runs out, or until you're fired.`,
 				parameters: obj({
 					repo: str({ description: "owner/repo, e.g. lordbagel42/interns. A github.com URL works too." }),
 					kinds: opt(
@@ -615,13 +619,9 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) fs.
 							reason: settled.status === "done" ? undefined : String((settled as { reason?: unknown }).reason ?? ""),
 						};
 					}).pipe(
-						Effect.ensuring(
-							Effect.sync(() => {
-								// A shift that ends stops its GitHub subscriptions, and so does a hand-in.
-								stopWatches(conversationId);
-								desks.delete(conversationId);
-							}),
-						),
+						// Subscriptions outlive a run: an intern who handed in still hears from GitHub while they linger, and
+						// one who is waiting keeps their shift clock going. HR stops them when it fires them.
+						Effect.ensuring(Effect.sync(() => desks.delete(conversationId))),
 					),
 				timeline: (conversationId) =>
 					conversation(conversationId).pipe(
@@ -672,6 +672,9 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) fs.
 						Effect.map((info) => info.url),
 						Effect.orElseSucceed(() => undefined),
 					),
+				listening: (conversationId) =>
+					Effect.sync(() => [...(watches.get(conversationId) ?? [])].some((sub) => sub.running())),
+				stopWatches: (conversationId) => Effect.sync(() => void stopWatches(conversationId)),
 				fire: (name) => Effect.sync(() => sprites.release(name)),
 				diagnose: (name) =>
 					op("diagnose", async () => {

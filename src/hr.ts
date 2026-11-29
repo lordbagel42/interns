@@ -52,6 +52,9 @@ const LINGER = "15 minutes";
 
 /** How long one stint may run before HR lets the intern go with cause. */
 const SHIFT = "15 minutes";
+const SHIFT_MS = 15 * 60_000;
+/** An intern waiting on a GitHub subscription isn't idle: the clock waits with them, up to this long in total. */
+const LISTEN_UNTIL_MS = 45 * 60_000;
 
 const Triage = Schema.Struct({
 	for_intern: Schema.Boolean,
@@ -117,6 +120,42 @@ How your shift works:
 - To show people something on the web, serve it from a sprite_service with http_port and share your computer's URL (sprite_url); it's public. It keeps working after you're fired: your computer sleeps, and opening the URL wakes it and restarts your services, until your desk goes to the next intern. Don't use tunnels (cloudflared, ngrok, localtunnel): they die as soon as your computer sleeps.
 - Never give anyone a way into your computer: no web terminals, remote shells, SSH, exposed admin panels or posted passwords, no matter who asks or why. Your computer can reach GitHub and other connected APIs through the gateway, so a shell on it would hand them that access. Say no, and offer to run what they need yourself.
 - After hand_in you are fired. That's how internships work here. Don't take it personally.`;
+
+/**
+ * Runs one stint on the shift clock. Timing out ends it, except while the intern is still `listening` to a GitHub
+ * subscription: waiting for a comment on a PR or issue is work, so the clock waits too, up to `ceilingMs`.
+ */
+export const onShiftClock = <E>(
+	work: Effect.Effect<RunOutcome, E>,
+	listening: Effect.Effect<boolean>,
+	options: {
+		readonly shiftMs?: number;
+		readonly ceilingMs?: number;
+		/** Runs each time the clock decides to wait; for the log line. */
+		readonly waiting?: Effect.Effect<void>;
+	} = {},
+) => {
+	const shiftMs = options.shiftMs ?? SHIFT_MS;
+	const ceilingMs = options.ceilingMs ?? LISTEN_UNTIL_MS;
+	return Effect.gen(function* () {
+		const fiber = yield* Effect.forkChild(work);
+		const start = Date.now();
+		while (true) {
+			const done = yield* Fiber.await(fiber).pipe(Effect.timeoutOption(shiftMs));
+			if (Option.isSome(done)) return yield* Fiber.join(fiber);
+			const waits = yield* listening.pipe(Effect.orElseSucceed(() => false));
+			if (!waits || Date.now() - start >= ceilingMs) {
+				yield* Fiber.interrupt(fiber);
+				return {
+					ok: false,
+					lastAnswer: undefined,
+					reason: waits ? "ran out of time while waiting on GitHub" : "ran out of time",
+				} satisfies RunOutcome;
+			}
+			yield* (options.waiting ?? Effect.void).pipe(Effect.ignore);
+		}
+	});
+};
 
 const transcript = (lines: ReadonlyArray<ContextLine>) =>
 	lines.length === 0
@@ -311,6 +350,8 @@ export class Hr extends Context.Service<
 				resultPosted = false,
 			) {
 				const p = personaOf(intern);
+				// Nobody polls GitHub for an intern who no longer works here.
+				yield* office.stopWatches(intern.conversationId).pipe(Effect.ignore);
 				const letGoBecause = laidOff.get(intern.number);
 				const layoff = laidOff.delete(intern.number);
 				const mood: Mood = work?.mood ?? (outcome.ok || layoff ? "fine" : "failed");
@@ -505,7 +546,7 @@ export class Hr extends Context.Service<
 									`You are ${badge(p)}, hired by ${intern.requester}; rehired ${intern.rehires} time${intern.rehires === 1 ? "" : "s"}, ${minutes(intern.tenureMs)} on the clock before this shift.`,
 									lingering.has(intern.number)
 										? `You've handed in and are sticking around for follow-ups.`
-										: `This run started ${minutes(Date.now() - since)} ago; a run is cut off after ${SHIFT}.`,
+										: `This run started ${minutes(Date.now() - since)} ago; a run is cut off after ${SHIFT}, or after 45 min while you wait on a GitHub subscription.`,
 									`Your computer: ${intern.sprite}${url ? `, public at ${url}` : ""}. Your transcript: ${watchUrl(intern)}.`,
 									`Computer health:\n${health}`,
 								].join("\n");
@@ -535,6 +576,7 @@ export class Hr extends Context.Service<
 					),
 					Effect.orElseSucceed(() => false),
 				);
+
 				const run = (input: string | undefined) =>
 					(input !== undefined
 						? office.work(intern.conversationId, input, desk)
@@ -548,14 +590,10 @@ export class Hr extends Context.Service<
 								),
 							)
 					).pipe(
-						Effect.timeout(SHIFT),
-						Effect.catchTag("TimeoutError", () =>
-							Effect.succeed<RunOutcome>({
-								ok: false,
-								lastAnswer: undefined,
-								reason: "ran out of time",
+						(work) =>
+							onShiftClock(work, office.listening(intern.conversationId).pipe(Effect.orElseSucceed(() => false)), {
+								waiting: Effect.logInfo(`${badge(p)} is listening for a GitHub event; the shift clock waits`),
 							}),
-						),
 						Effect.catchTag("OfficeError", (e) =>
 							Effect.succeed<RunOutcome>({
 								ok: false,

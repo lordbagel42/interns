@@ -29,6 +29,8 @@ export type GithubEvent = {
 
 export type Subscription = {
 	readonly repo: string;
+	/** False once it was stopped or ran out of time, so HR stops counting the intern as listening. */
+	readonly running: () => boolean;
 	/** Stops the subscription now. Safe to call twice. */
 	readonly stop: () => void;
 };
@@ -177,7 +179,6 @@ export class Github extends Context.Service<
 					});
 
 				const loop = async () => {
-					const deadline = Date.now() + seconds * 1000;
 					while (!stopped && Date.now() < deadline) {
 						try {
 							for (const event of await poll()) {
@@ -198,12 +199,14 @@ export class Github extends Context.Service<
 					}
 				};
 
+				const deadline = Date.now() + seconds * 1000;
 				yield* Effect.sync(() => {
 					void loop();
 				});
 				yield* Effect.logInfo(`github: ${repo} watched for ${kinds.join(", ")} for up to ${seconds}s`);
 				return {
 					repo,
+					running: () => !stopped && Date.now() < deadline,
 					stop: () => {
 						stopped = true;
 					},
