@@ -1,0 +1,283 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import {
+	AssistantEntry,
+	type ConversationId,
+	createRegistry,
+	defineDoc,
+	defineExtension,
+	defineTool,
+	Harness,
+} from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { CodingTools } from "@earendil-works/pi-durable/tools";
+import { obj, oneOf, str } from "@earendil-works/pi-schema";
+import { SpritesClient } from "@fly/sprites";
+import { createSpritesExtension, SpritesEnvPool } from "@flydotio/pi-durable-sprites";
+import { Context, Effect, Layer, Redacted, Schema } from "effect";
+import { AppConfig } from "./config.ts";
+import { Llm, PROVIDER } from "./llm.ts";
+import type { Mood } from "./persona.ts";
+
+const context = BACKGROUND_CONTEXT;
+
+export class OfficeError extends Schema.TaggedError<OfficeError>()("OfficeError", {
+	op: Schema.String,
+	message: Schema.String,
+}) {}
+
+export type HandIn = {
+	readonly result: string;
+	readonly mood: Mood;
+	readonly lastWords: string;
+	readonly jobTitle: string;
+};
+
+/** What a running intern's tools report to HR. Lives in memory: a restart loses it, and HR falls back to the transcript. */
+export type Desk = {
+	say(text: string): Promise<void>;
+	handIn(work: HandIn): void;
+};
+
+export type RunOutcome = {
+	readonly ok: boolean;
+	/** The intern's last words to the model's user, when it never called hand_in. */
+	readonly lastAnswer: string | undefined;
+	readonly reason: string | undefined;
+};
+
+const MAX_STATUS = 3;
+
+/** Which Sprite a conversation's tools run in. */
+const SpriteDoc = defineDoc<{ name: string | null }>({
+	kind: "intern.sprite",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({ name: null }),
+	// One tiny field, written once: always store it whole.
+	checkpointWhen: () => true,
+});
+
+/**
+ * The office: Pi Durable on the front desk, with each intern's tools running in that intern's own Sprite. Conversations,
+ * model calls and every credential stay here; a Sprite only ever sees commands and files.
+ */
+export class Office extends Context.Service<
+	Office,
+	{
+		/** Creates the intern's Sprite and its conversation. Returns the conversation ID. */
+		hire(sprite: string, instructions: string): Effect.Effect<number, OfficeError>;
+		/** Runs one task to the end. `desk` receives the intern's status lines and hand-in. */
+		work(conversationId: number, input: string, desk: Desk): Effect.Effect<RunOutcome, OfficeError>;
+		/** Adds a message to a running task; false when the intern is idle. */
+		steer(conversationId: number, text: string): Effect.Effect<boolean>;
+		/** Replaces the intern's standing instructions, e.g. a new style brief on rehire. */
+		brief(conversationId: number, instructions: string): Effect.Effect<void, OfficeError>;
+		/** Checkpoints the Sprite, revokes its network, and releases its daemon so it can go cold. Returns the old policy. */
+		fire(sprite: string): Effect.Effect<string, OfficeError>;
+		/** Gives the badge back: restores the network policy saved at firing. */
+		rehire(sprite: string, policy: string | null): Effect.Effect<void, OfficeError>;
+	}
+>()("interns/Office") {
+	static readonly layer = Layer.effect(
+		Office,
+		Effect.gen(function* () {
+			const { spritesToken, dataDir } = yield* AppConfig;
+			const llm = yield* Llm;
+			const client = new SpritesClient(Redacted.value(spritesToken));
+			const sprites = yield* Effect.acquireRelease(
+				Effect.sync(() => new SpritesEnvPool({ client })),
+				(pool) => Effect.sync(() => pool.close()),
+			);
+			const desks = new Map<number, Desk & { statuses: number }>();
+
+			const say = defineTool({
+				name: "say",
+				description: `Post one short status line in the Slack thread, in your own voice. At most ${MAX_STATUS} per task; use them sparingly, e.g. when you start something slow or hit a snag.`,
+				parameters: obj({ text: str() }),
+				execute: async (args, api) => {
+					const desk = desks.get(api.conversationId);
+					if (!desk)
+						return {
+							output: [
+								{
+									type: "text",
+									text: "Nobody is listening right now; keep working.",
+								},
+							],
+						};
+					if (desk.statuses >= MAX_STATUS)
+						return {
+							output: [
+								{
+									type: "text",
+									text: "Status limit reached; keep working quietly.",
+								},
+							],
+						};
+					desk.statuses++;
+					await desk.say(args.text);
+					return { output: [{ type: "text", text: "Posted." }] };
+				},
+			});
+
+			const handIn = defineTool({
+				name: "hand_in",
+				description:
+					"Hand in your work. Call exactly once, when the task is done or you have given up. This ends your shift.",
+				parameters: obj({
+					result: str({
+						description:
+							"The deliverable, in Slack mrkdwn, written in the conversation's tone. Correct and useful; under ~2500 characters.",
+					}),
+					mood: oneOf(["smug", "fine", "panicking", "failed"], {
+						description: "smug if it was easy, fine if normal, panicking if it was hard, failed if you could not do it",
+					}),
+					last_words: str({
+						description: "One short in-character line as security walks you out.",
+					}),
+					job_title: str({
+						description:
+							"A 3 to 7 word public job title for what you did, with no names, secrets or private details, e.g. 'Summarized a design thread'.",
+					}),
+				}),
+				execute: async (args, api) => {
+					desks.get(api.conversationId)?.handIn({
+						result: args.result,
+						mood: args.mood as Mood,
+						lastWords: args.last_words,
+						jobTitle: args.job_title,
+					});
+					return {
+						output: [{ type: "text", text: "Handed in. Please return your lanyard." }],
+						control: { terminate: true },
+					};
+				},
+			});
+
+			const registry = createRegistry();
+			registry.install(CodingTools);
+			registry.install(createSpritesExtension());
+			registry.install(defineExtension({ name: "intern", tools: [say, handIn] }));
+
+			const harness = yield* Effect.acquireRelease(
+				Effect.promise(async () =>
+					Harness.open(
+						await openNodeSqliteStorage(`${dataDir}/pi.sqlite`),
+						{
+							models: llm.models,
+							registry,
+							settings: { toolExecution: "sequential" },
+							env: async ({ conversationId, cwd, read }, ctx) => {
+								const name = (await read.snapshot(SpriteDoc, conversationId, ctx))?.name;
+								return name ? sprites.env(name, { cwd }) : undefined;
+							},
+						},
+						context,
+					),
+				),
+				(h) => Effect.promise(() => h.close(context)),
+			);
+			harness.resume();
+
+			const op = <A>(name: string, f: () => Promise<A>) =>
+				Effect.tryPromise({
+					try: f,
+					catch: (e) => new OfficeError({ op: name, message: String(e) }),
+				});
+			const conversation = (id: number) =>
+				op("conversation", async () => {
+					const c = await harness.conversation(id as ConversationId, context);
+					if (!c) throw new Error(`no conversation ${id}`);
+					return c;
+				});
+
+			return Office.of({
+				hire: (sprite, instructions) =>
+					op("hire", async () => {
+						await client.createSprite(sprite);
+						const c = await harness.createConversation(
+							{
+								ownership: { kind: "ownerless" },
+								agent: {
+									model: { provider: PROVIDER, modelId: llm.modelId },
+									instructions,
+									maxTurns: 40,
+								},
+								init: async (tx, id) => {
+									(await tx.doc(SpriteDoc, id)).name = sprite;
+								},
+							},
+							context,
+						);
+						return c.id as number;
+					}),
+				work: (conversationId, input, desk) =>
+					Effect.gen(function* () {
+						const c = yield* conversation(conversationId);
+						desks.set(conversationId, { ...desk, statuses: 0 });
+						const settled = yield* op("work", async () =>
+							(await c.submit({ type: "input", content: input }, context)).wait(context),
+						);
+						const page = yield* op("entries", () => c.entries({}, 30, undefined, context));
+						const lastAnswer = page.items
+							.filter(AssistantEntry.is)
+							.map((e) =>
+								((e.model?.[0] as AssistantMessage | undefined)?.content ?? [])
+									.map((p) => (p.type === "text" ? p.text : ""))
+									.join("")
+									.trim(),
+							)
+							.find((t) => t.length > 0);
+						return {
+							ok: settled.status === "done",
+							lastAnswer,
+							reason: settled.status === "done" ? undefined : String((settled as { reason?: unknown }).reason ?? ""),
+						};
+					}).pipe(Effect.ensuring(Effect.sync(() => desks.delete(conversationId)))),
+				steer: (conversationId, text) =>
+					conversation(conversationId).pipe(
+						Effect.flatMap((c) =>
+							op("steer", () =>
+								c.submit(
+									{
+										type: "input",
+										content: text,
+										whenBusy: "steer",
+										whenIdle: "reject",
+									},
+									context,
+								),
+							),
+						),
+						Effect.as(true),
+						Effect.orElseSucceed(() => false),
+					),
+				brief: (conversationId, instructions) =>
+					conversation(conversationId).pipe(
+						Effect.flatMap((c) => op("brief", () => c.configure({ instructions }, context))),
+						Effect.asVoid,
+					),
+				fire: (name) =>
+					op("fire", async () => {
+						const sprite = client.sprite(name);
+						const policy = await sprite.getNetworkPolicy();
+						const checkpoint = await sprite.createCheckpoint("fired");
+						await checkpoint.processAll(() => {});
+						await sprite.updateNetworkPolicy({
+							rules: [{ domain: "*", action: "deny" }],
+						});
+						sprites.release(name);
+						return JSON.stringify(policy);
+					}),
+				rehire: (name, policy) =>
+					op("rehire", () =>
+						// A fresh Sprite starts with no rules, which means unrestricted; put back exactly what it had.
+						client.sprite(name).updateNetworkPolicy(policy ? JSON.parse(policy) : { rules: [] }),
+					),
+			});
+		}),
+	);
+}

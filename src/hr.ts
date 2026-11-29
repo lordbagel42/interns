@@ -1,0 +1,328 @@
+import { Cause, Context, Effect, Layer, Option, Ref, Schema, Semaphore } from "effect";
+import { AppConfig } from "./config.ts";
+import { type Intern, Interns, personaOf } from "./db.ts";
+import { Llm } from "./llm.ts";
+import { type HandIn, Office, type RunOutcome } from "./office.ts";
+import {
+	badge,
+	firing,
+	hello,
+	type Mood,
+	newPersona,
+	onboarding,
+	type Persona,
+	spriteName,
+	welcomeBack,
+} from "./persona.ts";
+import { type ContextLine, type MessageEvent, Slack } from "./slack.ts";
+
+/** How long one stint may run before HR lets the intern go with cause. */
+const SHIFT = "15 minutes";
+
+const Triage = Schema.Struct({
+	for_intern: Schema.Boolean,
+	task: Schema.String,
+});
+
+const TRIAGE_PROMPT = `You screen Slack messages for "Intern HR", a bot that hires a throwaway AI intern (with its own Linux computer) to do a task.
+Decide whether the message is asking an intern to do something now. "intern come fix this", "hey intern, summarize this thread", "can an intern check why CI fails" are requests. Talking about interns ("our intern program", "I was an intern at Google", "the intern did great") is not.
+If it is a request, restate the task in one or two plain sentences, resolving words like "this" from the conversation when you can.
+Reply with JSON only: {"for_intern": boolean, "task": string}. Use "" for task when for_intern is false.`;
+
+const instructions = (
+	p: Persona,
+) => `You are ${p.name}, Intern #${p.number} (${p.school}), on your first day as an intern at Hack Club. Your quirk: you ${p.quirk}. Keep it as light seasoning, never a costume.
+
+Someone in Slack hired you to do one task. You have your own Linux computer, a Fly.io Sprite: Ubuntu, passwordless sudo, network access, git, gh (not logged in), node, bun, python with uv, go, rust and more. Use read, write, edit and bash to actually do the work, and check your work before you claim anything. You have no credentials of your own and you cannot read Slack: everything you know about the conversation is in the message that hired you.
+
+Match the conversation's tone and style. Mirror its formality, message length, capitalization, punctuation and emoji use in everything you post. If they write terse lowercase, write terse lowercase; if they are formal, be formal.
+
+How your shift works:
+- "say" posts a short status line in the thread. Use it at most 3 times, only when it helps (starting something slow, hitting a snag).
+- When the task is done, or you are truly stuck, call "hand_in" exactly once. "result" is the deliverable: correct, useful Slack mrkdwn in the conversation's tone, without persona jokes getting in the way. The joke belongs in "last_words".
+- After hand_in you are fired. That's how internships work here. Don't take it personally.`;
+
+const transcript = (lines: ReadonlyArray<ContextLine>) =>
+	lines.length === 0
+		? "(no other messages)"
+		: lines.map((l) => `[${l.author}] ${l.text.length > 1500 ? `${l.text.slice(0, 1500)}…` : l.text}`).join("\n");
+
+const assignment = (requester: string, text: string, task: string, lines: ReadonlyArray<ContextLine>) =>
+	`${requester} wrote: "${text}"
+
+What HR understood the task to be: ${task}
+
+The Slack conversation around it, oldest first:
+${transcript(lines)}`;
+
+export class Hr extends Context.Service<
+	Hr,
+	{
+		/** Handles one Slack message event. Returns at once; the work runs in the background. */
+		handle(event: MessageEvent): Effect.Effect<void>;
+		/** Interns marked working when the process stopped lost their desk; let them go. */
+		readonly recover: Effect.Effect<void>;
+	}
+>()("interns/Hr") {
+	static readonly layer = Layer.effect(
+		Hr,
+		Effect.gen(function* () {
+			const { maxInterns } = yield* AppConfig;
+			const slack = yield* Slack;
+			const office = yield* Office;
+			const interns = yield* Interns;
+			const llm = yield* Llm;
+			const seats = yield* Semaphore.make(maxInterns);
+			const onShift = yield* Ref.make(0);
+			// Numbers are handed out when hiring starts, so two hires in flight never share one.
+			const lastNumber = yield* Ref.make((yield* interns.nextNumber) - 1);
+			const withSeat = <A, E, R>(work: Effect.Effect<A, E, R>) =>
+				seats.withPermits(1)(
+					Effect.acquireUseRelease(
+						Ref.update(onShift, (n) => n + 1),
+						() => work,
+						() => Ref.update(onShift, (n) => n - 1),
+					),
+				);
+
+			/** Posts the result, the firing, the last words, and freezes the Sprite. */
+			const fire = Effect.fn("Hr.fire")(function* (
+				intern: Intern,
+				stintStart: number,
+				outcome: RunOutcome,
+				work: HandIn | undefined,
+			) {
+				const p = personaOf(intern);
+				const mood: Mood = work?.mood ?? (outcome.ok ? "fine" : "failed");
+				const result =
+					work?.result ??
+					outcome.lastAnswer ??
+					(outcome.reason ? `i couldn't finish (${outcome.reason}). sorry.` : "i handed in nothing. sorry.");
+				const lastWords = work?.lastWords ?? (mood === "failed" ? "i was so close." : "tell my desk plant i said bye.");
+				yield* slack.post(intern.channel, intern.threadTs, result, p).pipe(Effect.ignore);
+				yield* slack.post(intern.channel, intern.threadTs, firing(p, mood)).pipe(Effect.ignore);
+				yield* slack.post(intern.channel, intern.threadTs, `_${lastWords}_`, p).pipe(Effect.ignore);
+				const networkPolicy = yield* office.fire(intern.sprite).pipe(
+					Effect.tapError((e) => Effect.logError(`could not freeze ${intern.sprite}: ${e.message}`)),
+					Effect.orElseSucceed(() => intern.networkPolicy),
+				);
+				const now = Date.now();
+				yield* interns.update(intern.number, {
+					status: "fired",
+					firedAt: now,
+					tenureMs: intern.tenureMs + (now - stintStart),
+					mood,
+					lastWords,
+					jobTitle: work?.jobTitle ?? intern.jobTitle ?? "Did something, probably",
+					networkPolicy,
+				});
+				yield* Effect.logInfo(`fired ${badge(p)} after ${((now - stintStart) / 1000).toFixed(1)}s (${mood})`);
+			});
+
+			/** One stint: run the task, then fire. Holds a seat for its whole length. */
+			const shift = Effect.fn("Hr.shift")(function* (intern: Intern, input: string) {
+				const p = personaOf(intern);
+				const start = Date.now();
+				const handedIn = yield* Ref.make<HandIn | undefined>(undefined);
+				const outcome = yield* office
+					.work(intern.conversationId, input, {
+						say: (text) => Effect.runPromise(slack.post(intern.channel, intern.threadTs, text, p).pipe(Effect.ignore)),
+						handIn: (work) => Effect.runSync(Ref.set(handedIn, work)),
+					})
+					.pipe(
+						Effect.timeout(SHIFT),
+						Effect.catchTag("TimeoutError", () =>
+							Effect.succeed<RunOutcome>({
+								ok: false,
+								lastAnswer: undefined,
+								reason: "ran out of time",
+							}),
+						),
+						Effect.catchTag("OfficeError", (e) =>
+							Effect.succeed<RunOutcome>({
+								ok: false,
+								lastAnswer: undefined,
+								reason: e.message,
+							}),
+						),
+					);
+				yield* fire(intern, start, outcome, yield* Ref.get(handedIn));
+			});
+
+			const hire = Effect.fn("Hr.hire")(function* (
+				event: MessageEvent,
+				threadTs: string,
+				requester: string,
+				task: string,
+			) {
+				yield* slack.post(event.channel, threadTs, onboarding()).pipe(Effect.ignore);
+				const lines = yield* slack.context(event.channel, event.thread_ts);
+				const persona = newPersona(yield* Ref.updateAndGet(lastNumber, (n) => n + 1));
+				const sprite = spriteName(persona);
+				const conversationId = yield* office.hire(sprite, instructions(persona));
+				const intern: Intern = {
+					...persona,
+					sprite,
+					conversationId,
+					status: "working",
+					channel: event.channel,
+					threadTs,
+					requester,
+					jobTitle: null,
+					mood: null,
+					lastWords: null,
+					hiredAt: Date.now(),
+					firedAt: null,
+					tenureMs: 0,
+					rehires: 0,
+					networkPolicy: null,
+				};
+				yield* interns.insert(intern);
+				yield* Effect.logInfo(`hired ${badge(persona)} in ${sprite}`);
+				yield* slack.post(event.channel, threadTs, hello(persona), persona).pipe(Effect.ignore);
+				yield* shift(intern, assignment(requester, event.text ?? "", task, lines));
+			});
+
+			const rehire = Effect.fn("Hr.rehire")(function* (
+				former: Intern,
+				event: MessageEvent,
+				threadTs: string,
+				requester: string,
+				request: string,
+			) {
+				const p = personaOf(former);
+				yield* slack.post(event.channel, threadTs, `Re-onboarding ${badge(p)}. Please hold.`).pipe(Effect.ignore);
+				yield* office.rehire(former.sprite, former.networkPolicy);
+				const intern: Intern = {
+					...former,
+					status: "working",
+					channel: event.channel,
+					threadTs,
+					requester,
+				};
+				yield* interns.update(former.number, {
+					status: "working",
+					channel: event.channel,
+					threadTs,
+					requester,
+					rehires: former.rehires + 1,
+				});
+				yield* slack.post(event.channel, threadTs, welcomeBack(p), p).pipe(Effect.ignore);
+				const lines = yield* slack.context(event.channel, event.thread_ts);
+				const input = `You've been rehired! Your files from last time are still on your computer.\n\n${assignment(requester, request, request || "Whatever they ask in the conversation below.", lines)}`;
+				yield* shift({ ...intern, rehires: former.rehires + 1 }, input);
+			});
+
+			const route = Effect.fn("Hr.route")(function* (event: MessageEvent) {
+				const text = event.text ?? "";
+				const user = event.user as string;
+				const threadTs = event.thread_ts ?? event.ts;
+
+				// A reply in a working intern's thread goes to that intern.
+				if (event.thread_ts) {
+					const current = yield* interns.byThread(event.channel, event.thread_ts);
+					if (Option.isSome(current) && current.value.status === "working") {
+						if (!(yield* slack.confirm(event))) return;
+						const requester = yield* slack.userName(user);
+						const steered = yield* office.steer(current.value.conversationId, `${requester} says: ${text}`);
+						if (steered) yield* slack.react(event.channel, event.ts, "eyes");
+						return;
+					}
+				}
+
+				const rehireMatch = /\brehire\s+(?:intern\s+)?#?([\d,]+|[a-z]+)\b(.*)$/is.exec(
+					text.replace(/<@[A-Z0-9]+>/g, ""),
+				);
+				if (rehireMatch) {
+					if (!(yield* slack.confirm(event))) return;
+					const who = (rehireMatch[1] as string).replaceAll(",", "");
+					const found = /^\d+$/.test(who)
+						? Option.toArray(yield* interns.byNumber(Number(who)))
+						: yield* interns.byName(who);
+					if (found.length === 0) {
+						yield* slack.post(event.channel, threadTs, `HR has no record of an intern called "${who}".`);
+						return;
+					}
+					if (found.length > 1) {
+						const options = found.map((i) => `\`rehire #${i.number}\` (${i.jobTitle ?? "no record"})`).join(", ");
+						yield* slack.post(event.channel, threadTs, `Several former interns go by ${who}. Specify: ${options}`);
+						return;
+					}
+					const former = found[0] as Intern;
+					if (former.status === "working") {
+						yield* slack.post(event.channel, threadTs, `${badge(personaOf(former))} is already on the clock.`);
+						return;
+					}
+					yield* withSeat(rehire(former, event, threadTs, yield* slack.userName(user), (rehireMatch[2] ?? "").trim()));
+					return;
+				}
+
+				const direct =
+					event.channel_type === "im" || event.type === "app_mention" || text.includes(`<@${slack.botUserId}>`);
+				if (!direct && !/\binterns?\b/i.test(text)) return;
+				const seen = Date.now();
+				if (!(yield* slack.confirm(event))) {
+					yield* Effect.logWarning(`ignored an event Slack could not confirm (${event.channel} ${event.ts})`);
+					return;
+				}
+				const lines = yield* slack.context(event.channel, event.thread_ts, 15);
+				const triage = yield* llm
+					.json(
+						Triage,
+						TRIAGE_PROMPT,
+						`Conversation (oldest first):\n${transcript(lines)}\n\nMessage to screen:\n${text}`,
+					)
+					.pipe(Effect.orElseSucceed(() => ({ for_intern: direct, task: text })));
+				yield* Effect.logInfo(
+					`triaged ${event.channel}:${event.ts} in ${((Date.now() - seen) / 1000).toFixed(1)}s: ${triage.for_intern}`,
+				);
+				if (!triage.for_intern && !direct) return;
+				const requester = yield* slack.userName(user);
+				const task = triage.task || text;
+				if ((yield* Ref.get(onShift)) >= maxInterns)
+					yield* slack
+						.post(event.channel, threadTs, "All interns are busy. You're on the waitlist.")
+						.pipe(Effect.ignore);
+				yield* withSeat(hire(event, threadTs, requester, task)).pipe(
+					Effect.tapCause((cause) =>
+						slack
+							.post(
+								event.channel,
+								threadTs,
+								`HR couldn't onboard an intern: ${String(Cause.squash(cause)).slice(0, 300)}`,
+							)
+							.pipe(Effect.ignore),
+					),
+				);
+			});
+
+			return Hr.of({
+				handle: (event) => {
+					// Only real people's plain messages; Slack sends the same mention as both message and app_mention.
+					if (!event.user || event.bot_id || (event.subtype && event.subtype !== "thread_broadcast"))
+						return Effect.void;
+					if (event.user === slack.botUserId) return Effect.void;
+					return interns.claimEvent(`${event.channel}:${event.ts}`).pipe(
+						Effect.flatMap((fresh) => (fresh ? route(event) : Effect.void)),
+						Effect.catchCause((cause) => Effect.logError("handling a Slack message failed", cause)),
+						Effect.forkDetach(),
+						Effect.asVoid,
+					);
+				},
+				recover: Effect.gen(function* () {
+					for (const intern of yield* interns.working) {
+						const p = personaOf(intern);
+						yield* slack
+							.post(
+								intern.channel,
+								intern.threadTs,
+								`${badge(p)}'s shift was cut short by a building-wide power outage.`,
+							)
+							.pipe(Effect.ignore);
+						yield* fire(intern, Date.now(), { ok: false, lastAnswer: undefined, reason: "power outage" }, undefined);
+					}
+				}),
+			});
+		}),
+	);
+}

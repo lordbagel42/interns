@@ -1,0 +1,193 @@
+import { WebClient } from "@slack/web-api";
+import { Context, Effect, Layer, Redacted, Schema } from "effect";
+import { AppConfig } from "./config.ts";
+import { badge, type Persona } from "./persona.ts";
+
+export class SlackError extends Schema.TaggedError<SlackError>()("SlackError", {
+	method: Schema.String,
+	message: Schema.String,
+}) {}
+
+/** A Slack message event, as much of it as the front desk uses. */
+export const MessageEvent = Schema.Struct({
+	type: Schema.Literals(["message", "app_mention"]),
+	subtype: Schema.optional(Schema.String),
+	user: Schema.optional(Schema.String),
+	bot_id: Schema.optional(Schema.String),
+	text: Schema.optional(Schema.String),
+	ts: Schema.String,
+	thread_ts: Schema.optional(Schema.String),
+	channel: Schema.String,
+	channel_type: Schema.optional(Schema.String),
+});
+export type MessageEvent = typeof MessageEvent.Type;
+
+export const Envelope = Schema.Union([
+	Schema.Struct({
+		type: Schema.Literal("url_verification"),
+		challenge: Schema.String,
+	}),
+	Schema.Struct({
+		type: Schema.Literal("event_callback"),
+		event_id: Schema.String,
+		api_app_id: Schema.String,
+		event: Schema.Unknown,
+	}),
+]);
+
+export type ContextLine = {
+	readonly author: string;
+	readonly text: string;
+	readonly ts: string;
+};
+
+/**
+ * Slack, as the Intern HR bot.
+ */
+export class Slack extends Context.Service<
+	Slack,
+	{
+		readonly botUserId: string;
+		/** Posts in a thread, as an intern when `persona` is given, otherwise as HR. Returns the message ts. */
+		post(channel: string, threadTs: string, text: string, persona?: Persona): Effect.Effect<string, SlackError>;
+		react(channel: string, ts: string, name: string): Effect.Effect<void>;
+		/** The thread the message is in, or the recent channel history when it is not in a thread, oldest first. */
+		context(channel: string, threadTs: string | undefined, limit?: number): Effect.Effect<ReadonlyArray<ContextLine>>;
+		/**
+		 * Confirms with Slack that a message really exists as the event described it. Intern HR's signing secret is not
+		 * readable through any Slack API, so this re-read is how an event is authenticated before anyone gets hired.
+		 */
+		confirm(event: MessageEvent): Effect.Effect<boolean>;
+		userName(id: string): Effect.Effect<string>;
+		permalink(channel: string, ts: string): Effect.Effect<string | undefined>;
+	}
+>()("interns/Slack") {
+	static readonly layer = Layer.effect(
+		Slack,
+		Effect.gen(function* () {
+			const { slackToken } = yield* AppConfig;
+			const web = new WebClient(Redacted.value(slackToken), {
+				// The default retries for half an hour; a stuck call should fail fast and show up in the logs.
+				retryConfig: { retries: 2, maxRetryTime: 10_000 },
+				timeout: 15_000,
+			});
+			const call = <A>(method: string, f: () => Promise<A>) =>
+				Effect.tryPromise({
+					try: f,
+					catch: (e) => new SlackError({ method, message: String(e) }),
+				});
+
+			const auth = yield* call("auth.test", () => web.auth.test()).pipe(Effect.orDie);
+			const botUserId = auth.user_id ?? "";
+			yield* Effect.logInfo(`Slack connected as ${auth.user} (${botUserId}) in ${auth.team}`);
+
+			const names = new Map<string, string>();
+			const userName = (id: string) =>
+				names.has(id)
+					? Effect.succeed(names.get(id) as string)
+					: call("users.info", () => web.users.info({ user: id })).pipe(
+							Effect.map((r) => r.user?.profile?.display_name || r.user?.real_name || r.user?.name || id),
+							Effect.tap((name) => Effect.sync(() => names.set(id, name))),
+							Effect.orElseSucceed(() => id),
+						);
+
+			// Slack shows mentions as <@U123>; the model reads names better.
+			const humanize = (text: string) =>
+				Effect.forEach([...new Set([...text.matchAll(/<@([A-Z0-9]+)>/g)].map((m) => m[1] as string))], (id) =>
+					Effect.map(userName(id), (name) => [id, name] as const),
+				).pipe(Effect.map((pairs) => pairs.reduce((t, [id, name]) => t.replaceAll(`<@${id}>`, `@${name}`), text)));
+
+			type RawMessage = {
+				user?: string;
+				bot_id?: string;
+				username?: string;
+				text?: string;
+				ts?: string;
+			};
+			const toLines = (messages: ReadonlyArray<RawMessage>) =>
+				Effect.forEach(messages, (m) =>
+					Effect.gen(function* () {
+						const author = m.user ? yield* userName(m.user) : (m.username ?? "bot");
+						return {
+							author,
+							text: yield* humanize(m.text ?? ""),
+							ts: m.ts ?? "",
+						};
+					}),
+				);
+
+			return Slack.of({
+				botUserId,
+				post: (channel, threadTs, text, persona) =>
+					call("chat.postMessage", () =>
+						web.chat.postMessage({
+							channel,
+							thread_ts: threadTs,
+							text,
+							unfurl_links: false,
+							...(persona
+								? { username: badge(persona), icon_emoji: `:${persona.emoji}:` }
+								: {
+										username: "Intern HR",
+										icon_emoji: ":card_index_dividers:",
+									}),
+						}),
+					).pipe(Effect.map((r) => r.ts ?? "")),
+				react: (channel, ts, name) =>
+					call("reactions.add", () => web.reactions.add({ channel, timestamp: ts, name })).pipe(
+						Effect.asVoid,
+						Effect.ignore,
+					),
+				context: (channel, threadTs, limit = 30) =>
+					(threadTs
+						? call("conversations.replies", () => web.conversations.replies({ channel, ts: threadTs, limit })).pipe(
+								Effect.map((r) => (r.messages ?? []) as ReadonlyArray<RawMessage>),
+							)
+						: call("conversations.history", () => web.conversations.history({ channel, limit })).pipe(
+								Effect.map((r) => [...(r.messages ?? [])].reverse() as ReadonlyArray<RawMessage>),
+							)
+					).pipe(
+						Effect.flatMap(toLines),
+						Effect.tapError((e) => Effect.logWarning(`could not read context: ${e.message}`)),
+						Effect.orElseSucceed(() => []),
+					),
+				confirm: (event) =>
+					(event.thread_ts && event.thread_ts !== event.ts
+						? call("conversations.replies", () =>
+								web.conversations.replies({
+									channel: event.channel,
+									ts: event.thread_ts as string,
+									oldest: event.ts,
+									latest: event.ts,
+									inclusive: true,
+									limit: 2,
+								}),
+							)
+						: call("conversations.history", () =>
+								web.conversations.history({
+									channel: event.channel,
+									oldest: event.ts,
+									latest: event.ts,
+									inclusive: true,
+									limit: 1,
+								}),
+							)
+					).pipe(
+						Effect.map((r) =>
+							(r.messages ?? []).some(
+								(m) => m.ts === event.ts && m.user === event.user && (m.text ?? "") === (event.text ?? ""),
+							),
+						),
+						Effect.tapError((e) => Effect.logWarning(`could not confirm event: ${e.message}`)),
+						Effect.orElseSucceed(() => false),
+					),
+				userName,
+				permalink: (channel, ts) =>
+					call("chat.getPermalink", () => web.chat.getPermalink({ channel, message_ts: ts })).pipe(
+						Effect.map((r) => r.permalink),
+						Effect.orElseSucceed(() => undefined),
+					),
+			});
+		}),
+	);
+}

@@ -1,0 +1,135 @@
+import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node";
+import { Context, Effect, Layer, Option, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+import { AppConfig } from "./config.ts";
+import type { Persona } from "./persona.ts";
+
+/** One hired intern, current or former. The Pi Durable conversation holds its memory; this row holds HR's records. */
+export const Intern = Schema.Struct({
+	number: Schema.Int,
+	name: Schema.String,
+	emoji: Schema.String,
+	quirk: Schema.String,
+	school: Schema.String,
+	sprite: Schema.String,
+	conversationId: Schema.Int,
+	status: Schema.Literals(["working", "fired"]),
+	channel: Schema.String,
+	threadTs: Schema.String,
+	requester: Schema.String,
+	jobTitle: Schema.NullOr(Schema.String),
+	mood: Schema.NullOr(Schema.Literals(["smug", "fine", "panicking", "failed"])),
+	lastWords: Schema.NullOr(Schema.String),
+	hiredAt: Schema.Number,
+	firedAt: Schema.NullOr(Schema.Number),
+	/** Total time on the clock across every stint. */
+	tenureMs: Schema.Number,
+	rehires: Schema.Int,
+	/** The network policy the Sprite had before its badge was revoked, as JSON. */
+	networkPolicy: Schema.NullOr(Schema.String),
+});
+export type Intern = typeof Intern.Type;
+
+export const personaOf = (i: Intern): Persona => ({
+	name: i.name,
+	number: i.number,
+	emoji: i.emoji,
+	quirk: i.quirk,
+	school: i.school,
+});
+
+const decodeRows = Schema.decodeUnknownEffect(Schema.Array(Intern));
+
+export class Interns extends Context.Service<
+	Interns,
+	{
+		readonly nextNumber: Effect.Effect<number>;
+		insert(intern: Intern): Effect.Effect<void>;
+		byNumber(number: number): Effect.Effect<Option.Option<Intern>>;
+		/** The newest intern hired into a Slack thread. */
+		byThread(channel: string, threadTs: string): Effect.Effect<Option.Option<Intern>>;
+		byName(name: string): Effect.Effect<ReadonlyArray<Intern>>;
+		readonly working: Effect.Effect<ReadonlyArray<Intern>>;
+		readonly all: Effect.Effect<ReadonlyArray<Intern>>;
+		update(number: number, patch: Partial<Intern>): Effect.Effect<void>;
+		/** Marks an event ID as seen; false if it was already. Slack retries deliveries. */
+		claimEvent(eventId: string): Effect.Effect<boolean>;
+	}
+>()("interns/Interns") {
+	static readonly layer = Layer.effect(
+		Interns,
+		Effect.gen(function* () {
+			const sql = yield* SqlClient.SqlClient;
+			const { internNumberOffset } = yield* AppConfig;
+			const rows = (query: Effect.Effect<ReadonlyArray<unknown>, unknown>) =>
+				query.pipe(Effect.flatMap(decodeRows), Effect.orDie);
+			const one = (query: Effect.Effect<ReadonlyArray<unknown>, unknown>) =>
+				rows(query).pipe(Effect.map((xs) => Option.fromNullishOr(xs[0])));
+
+			return Interns.of({
+				nextNumber: sql<{
+					n: number | null;
+				}>`SELECT MAX(number) AS n FROM interns`.pipe(
+					Effect.map(([row]) => (row?.n ?? internNumberOffset) + 1),
+					Effect.orDie,
+				),
+				insert: (intern) => sql`INSERT INTO interns ${sql.insert(intern)}`.pipe(Effect.asVoid, Effect.orDie),
+				byNumber: (number) => one(sql`SELECT * FROM interns WHERE number = ${number}`),
+				byThread: (channel, threadTs) =>
+					one(
+						sql`SELECT * FROM interns WHERE channel = ${channel} AND threadTs = ${threadTs} ORDER BY hiredAt DESC LIMIT 1`,
+					),
+				byName: (name) => rows(sql`SELECT * FROM interns WHERE lower(name) = lower(${name}) ORDER BY hiredAt DESC`),
+				working: rows(sql`SELECT * FROM interns WHERE status = 'working'`),
+				all: rows(sql`SELECT * FROM interns ORDER BY hiredAt DESC`),
+				update: (number, patch) =>
+					sql`UPDATE interns SET ${sql.update(patch)} WHERE number = ${number}`.pipe(Effect.asVoid, Effect.orDie),
+				claimEvent: (eventId) =>
+					sql`INSERT OR IGNORE INTO slack_events (id, at) VALUES (${eventId}, ${Date.now()}) RETURNING id`.pipe(
+						Effect.map((r) => r.length > 0),
+						Effect.orDie,
+					),
+			});
+		}),
+	);
+}
+
+const Migrations = SqliteMigrator.layer({
+	loader: SqliteMigrator.fromRecord({
+		"0001_interns": Effect.gen(function* () {
+			const sql = yield* SqlClient.SqlClient;
+			yield* sql`
+				CREATE TABLE interns (
+					number INTEGER PRIMARY KEY,
+					name TEXT NOT NULL,
+					emoji TEXT NOT NULL,
+					quirk TEXT NOT NULL,
+					school TEXT NOT NULL,
+					sprite TEXT NOT NULL,
+					conversationId INTEGER NOT NULL,
+					status TEXT NOT NULL,
+					channel TEXT NOT NULL,
+					threadTs TEXT NOT NULL,
+					requester TEXT NOT NULL,
+					jobTitle TEXT,
+					mood TEXT,
+					lastWords TEXT,
+					hiredAt INTEGER NOT NULL,
+					firedAt INTEGER,
+					tenureMs INTEGER NOT NULL DEFAULT 0,
+					rehires INTEGER NOT NULL DEFAULT 0,
+					networkPolicy TEXT
+				)
+			`;
+			yield* sql`CREATE INDEX interns_thread ON interns (channel, threadTs)`;
+			yield* sql`CREATE TABLE slack_events (id TEXT PRIMARY KEY, at INTEGER NOT NULL)`;
+		}),
+	}),
+});
+
+export const DbLive = Layer.unwrap(
+	Effect.gen(function* () {
+		const { dataDir } = yield* AppConfig;
+		return Migrations.pipe(Layer.provideMerge(SqliteClient.layer({ filename: `${dataDir}/front-desk.sqlite` })));
+	}),
+);

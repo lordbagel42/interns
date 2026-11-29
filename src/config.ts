@@ -1,0 +1,44 @@
+import { mkdirSync } from "node:fs";
+import { Config, Context, Effect, Layer, type Redacted } from "effect";
+
+/** Everything the front desk reads from its environment. */
+export class AppConfig extends Context.Service<
+	AppConfig,
+	{
+		readonly port: number;
+		readonly dataDir: string;
+		readonly spritesToken: Redacted.Redacted;
+		readonly slackToken: Redacted.Redacted;
+		readonly slackAppId: string;
+		/** OpenAI-compatible base of Fireworks, ending in /inference/v1. */
+		readonly llmBase: string;
+		readonly llmKey: Redacted.Redacted;
+		/** Always "auto": Nexus picks the model. */
+		readonly llmModel: string;
+		readonly maxInterns: number;
+		/** Intern numbers start here, so the first hire is not "Intern #1". */
+		readonly internNumberOffset: number;
+	}
+>()("AppConfig") {}
+
+export const AppConfigLive = Layer.effect(
+	AppConfig,
+	Effect.gen(function* () {
+		const dataDir = yield* Config.String("DATA_DIR").pipe(
+			Config.withDefault(`${process.env.HOME}/.local/share/intern`),
+		);
+		mkdirSync(dataDir, { recursive: true });
+		return {
+			port: yield* Config.Port("PORT").pipe(Config.withDefault(8080)),
+			dataDir,
+			spritesToken: yield* Config.Redacted("SPRITES_TOKEN"),
+			slackToken: yield* Config.Redacted("SLACK_BOT_TOKEN"),
+			slackAppId: yield* Config.String("SLACK_APP_ID").pipe(Config.withDefault("A0CMKDGNZ43")),
+			llmBase: yield* Config.String("LLM_BASE").pipe(Config.withDefault("https://api.fireworks.ai/inference/v1")),
+			llmKey: yield* Config.Redacted("NEXUS_API_KEY"),
+			llmModel: yield* Config.String("LLM_MODEL").pipe(Config.withDefault("auto")),
+			maxInterns: yield* Config.Int("MAX_INTERNS").pipe(Config.withDefault(8)),
+			internNumberOffset: yield* Config.Int("INTERN_NUMBER_OFFSET").pipe(Config.withDefault(4816)),
+		};
+	}),
+);

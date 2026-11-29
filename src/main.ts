@@ -1,0 +1,34 @@
+import { createServer } from "node:http";
+import { NodeHttpServer, NodeRuntime } from "@effect/platform-node";
+import { Effect, Layer } from "effect";
+import { HttpRouter } from "effect/http";
+import { AppConfig, AppConfigLive } from "./config.ts";
+import { DbLive, Interns } from "./db.ts";
+import { Hr } from "./hr.ts";
+import { Routes } from "./http.ts";
+import { Llm } from "./llm.ts";
+import { Office } from "./office.ts";
+import { Slack } from "./slack.ts";
+
+const Base = Layer.mergeAll(Interns.layer, Slack.layer, Office.layer).pipe(
+	Layer.provideMerge(Llm.layer),
+	Layer.provideMerge(DbLive),
+	Layer.provideMerge(AppConfigLive),
+);
+
+const App = Hr.layer.pipe(Layer.provideMerge(Base));
+
+/** On boot, interns who were mid-shift when the process stopped lose their desk. */
+const Recover = Layer.effectDiscard(
+	Effect.gen(function* () {
+		const hr = yield* Hr;
+		yield* hr.recover.pipe(Effect.forkDetach());
+	}),
+);
+
+const Server = Effect.gen(function* () {
+	const { port } = yield* AppConfig;
+	return HttpRouter.serve(Routes).pipe(Layer.provide(NodeHttpServer.layer(createServer, { port })));
+});
+
+Layer.unwrap(Server).pipe(Layer.merge(Recover), Layer.provide(App), Layer.launch, NodeRuntime.runMain);
