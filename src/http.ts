@@ -32,6 +32,37 @@ const slackEvents = HttpRouter.add(
 	),
 );
 
+const BlockAction = Schema.Struct({
+	type: Schema.Literal("block_actions"),
+	api_app_id: Schema.String,
+	user: Schema.Struct({ id: Schema.String }),
+	actions: Schema.Array(Schema.Struct({ action_id: Schema.String, value: Schema.optional(Schema.String) })),
+});
+const decodeAction = Schema.decodeUnknownEffect(Schema.fromJsonString(BlockAction));
+
+/** Slack interactivity: button clicks arrive as a form with one `payload` field. */
+const slackInteractivity = HttpRouter.add(
+	"POST",
+	"/slack/interactivity",
+	Effect.gen(function* () {
+		const request = yield* HttpServerRequest.HttpServerRequest;
+		const { slackAppId } = yield* AppConfig;
+		const hr = yield* Hr;
+		const action = yield* decodeAction(new URLSearchParams(yield* request.text).get("payload") ?? "");
+		if (action.api_app_id !== slackAppId) return HttpServerResponse.empty({ status: 403 });
+		for (const a of action.actions) {
+			const [nonce, number] = (a.value ?? "").split(":");
+			if (a.action_id === "let_go" && nonce && number)
+				yield* hr.letGo({ nonce, number: Number(number), userId: action.user.id });
+		}
+		return HttpServerResponse.empty();
+	}).pipe(
+		Effect.catchCause((cause) =>
+			Effect.logWarning("bad Slack interaction", cause).pipe(Effect.as(HttpServerResponse.empty({ status: 400 }))),
+		),
+	),
+);
+
 /** The Wall of Former Interns, as public data: no task text, channels or requesters. */
 const wall = HttpRouter.add(
 	"GET",
@@ -59,4 +90,4 @@ const wall = HttpRouter.add(
 
 const health = HttpRouter.add("GET", "/healthz", HttpServerResponse.text("ok"));
 
-export const Routes = Layer.mergeAll(slackEvents, wall, health);
+export const Routes = Layer.mergeAll(slackEvents, slackInteractivity, wall, health);

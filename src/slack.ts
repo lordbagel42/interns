@@ -1,4 +1,4 @@
-import { WebClient } from "@slack/web-api";
+import { type KnownBlock, WebClient } from "@slack/web-api";
 import { Context, Effect, Layer, Redacted, Schema } from "effect";
 import { AppConfig } from "./config.ts";
 import { badge, type Persona } from "./persona.ts";
@@ -50,6 +50,15 @@ export class Slack extends Context.Service<
 		readonly botUserId: string;
 		/** Posts in a thread, as an intern when `persona` is given, otherwise as HR. Returns the message ts. */
 		post(channel: string, threadTs: string, text: string, persona?: Persona): Effect.Effect<string, SlackError>;
+		/** Posts a Block Kit message in a thread as HR. Returns the message ts. */
+		postBlocks(
+			channel: string,
+			threadTs: string,
+			text: string,
+			blocks: ReadonlyArray<KnownBlock>,
+		): Effect.Effect<string, SlackError>;
+		/** Replaces a message HR posted with plain text, dropping its blocks. */
+		update(channel: string, ts: string, text: string): Effect.Effect<void>;
 		react(channel: string, ts: string, name: string): Effect.Effect<void>;
 		/** The thread the message is in, or the recent channel history when it is not in a thread, oldest first. */
 		context(channel: string, threadTs: string | undefined, limit?: number): Effect.Effect<ReadonlyArray<ContextLine>>;
@@ -133,6 +142,19 @@ export class Slack extends Context.Service<
 									}),
 						}),
 					).pipe(Effect.map((r) => r.ts ?? "")),
+				postBlocks: (channel, threadTs, text, blocks) =>
+					call("chat.postMessage", () =>
+						web.chat.postMessage({
+							channel,
+							thread_ts: threadTs,
+							text,
+							blocks: [...blocks],
+							username: "Intern HR",
+							icon_emoji: ":card_index_dividers:",
+						}),
+					).pipe(Effect.map((r) => r.ts ?? "")),
+				update: (channel, ts, text) =>
+					call("chat.update", () => web.chat.update({ channel, ts, text, blocks: [] })).pipe(Effect.ignore),
 				react: (channel, ts, name) =>
 					call("reactions.add", () => web.reactions.add({ channel, timestamp: ts, name })).pipe(
 						Effect.asVoid,

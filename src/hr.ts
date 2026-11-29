@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Cause, Context, Effect, Layer, Option, Ref, Schema, Semaphore } from "effect";
 import { AppConfig } from "./config.ts";
 import { type Intern, Interns, personaOf } from "./db.ts";
@@ -60,6 +61,8 @@ export class Hr extends Context.Service<
 	{
 		/** Handles one Slack message event. Returns at once; the work runs in the background. */
 		handle(event: MessageEvent): Effect.Effect<void>;
+		/** A "Let go" button click from a waitlist message. Returns at once. */
+		letGo(click: { nonce: string; number: number; userId: string }): Effect.Effect<void>;
 		/** Interns marked working when the process stopped lost their desk; let them go. */
 		readonly recover: Effect.Effect<void>;
 	}
@@ -76,6 +79,12 @@ export class Hr extends Context.Service<
 			const onShift = yield* Ref.make(0);
 			// Numbers are handed out when hiring starts, so two hires in flight never share one.
 			const lastNumber = yield* Ref.make((yield* interns.nextNumber) - 1);
+			/** When each working intern's current stint began. */
+			const stints = new Map<number, number>();
+			/** Working interns someone let go to make room; their shift ends without blame. */
+			const laidOff = new Set<number>();
+			/** Open waitlist messages, by the one-time code in their buttons. */
+			const waiting = new Map<string, { userId: string; channel: string; ts: string }>();
 			const withSeat = <A, E, R>(work: Effect.Effect<A, E, R>) =>
 				seats.withPermits(1)(
 					Effect.acquireUseRelease(
@@ -129,14 +138,19 @@ export class Hr extends Context.Service<
 				work: HandIn | undefined,
 			) {
 				const p = personaOf(intern);
-				const mood: Mood = work?.mood ?? (outcome.ok ? "fine" : "failed");
+				const layoff = laidOff.delete(intern.number);
+				const mood: Mood = work?.mood ?? (outcome.ok || layoff ? "fine" : "failed");
 				const result =
 					work?.result ??
+					(layoff ? "i got let go before i could finish. sorry." : undefined) ??
 					outcome.lastAnswer ??
 					(outcome.reason ? `i couldn't finish (${outcome.reason}). sorry.` : "i handed in nothing. sorry.");
 				const lastWords = work?.lastWords ?? (mood === "failed" ? "i was so close." : "tell my desk plant i said bye.");
 				yield* slack.post(intern.channel, intern.threadTs, result, p).pipe(Effect.ignore);
-				yield* slack.post(intern.channel, intern.threadTs, firing(p, mood)).pipe(Effect.ignore);
+				const pinkSlip = layoff
+					? `:no_entry: *${badge(p)} has been let go to make room for another intern.*`
+					: firing(p, mood);
+				yield* slack.post(intern.channel, intern.threadTs, pinkSlip).pipe(Effect.ignore);
 				yield* slack.post(intern.channel, intern.threadTs, `_${lastWords}_`, p).pipe(Effect.ignore);
 				const networkPolicy = yield* office.fire(intern.sprite).pipe(
 					Effect.tapError((e) => Effect.logError(`could not freeze ${intern.sprite}: ${e.message}`)),
@@ -159,6 +173,7 @@ export class Hr extends Context.Service<
 			const shift = Effect.fn("Hr.shift")(function* (intern: Intern, input: string) {
 				const p = personaOf(intern);
 				const start = Date.now();
+				stints.set(intern.number, start);
 				const handedIn = yield* Ref.make<HandIn | undefined>(undefined);
 				const outcome = yield* office
 					.work(intern.conversationId, input, {
@@ -182,7 +197,51 @@ export class Hr extends Context.Service<
 							}),
 						),
 					);
+				stints.delete(intern.number);
 				yield* fire(intern, start, outcome, yield* Ref.get(handedIn));
+			});
+
+			/**
+			 * When every seat is taken, tells the requester they're next in line and offers a "Let go" button per working
+			 * intern. Returns the effect that closes the offer once a seat opens. Slack's click events can't be authenticated
+			 * without the app's signing secret, so each offer carries a one-time code only people in the thread can see.
+			 */
+			const waitlist = Effect.fn("Hr.waitlist")(function* (channel: string, threadTs: string, userId: string) {
+				if ((yield* Ref.get(onShift)) < maxInterns) return Effect.void;
+				const working = yield* interns.working;
+				const nonce = randomUUID();
+				const rows = yield* Effect.forEach(working, (i) =>
+					Effect.gen(function* () {
+						const minutes = Math.round((Date.now() - (stints.get(i.number) ?? i.hiredAt)) / 60_000);
+						const link = yield* slack.permalink(i.channel, i.threadTs);
+						const where = link ? ` · <${link}|their thread>` : "";
+						return {
+							type: "section" as const,
+							text: { type: "mrkdwn" as const, text: `*${badge(personaOf(i))}* · on the clock ${minutes}m${where}` },
+							accessory: {
+								type: "button" as const,
+								action_id: "let_go",
+								style: "danger" as const,
+								text: { type: "plain_text" as const, text: `Let ${i.name} go` },
+								value: `${nonce}:${i.number}`,
+								confirm: {
+									title: { type: "plain_text" as const, text: `Let ${i.name} go?` },
+									text: { type: "mrkdwn" as const, text: "They stop mid-task and get fired. Their desk goes to you." },
+									confirm: { type: "plain_text" as const, text: "Let them go" },
+									deny: { type: "plain_text" as const, text: "Keep them" },
+								},
+							},
+						};
+					}),
+				);
+				const text = "All interns are busy. You're next in line, or let one of them go to make room.";
+				const ts = yield* slack
+					.postBlocks(channel, threadTs, text, [{ type: "section", text: { type: "mrkdwn", text } }, ...rows])
+					.pipe(Effect.orElseSucceed(() => ""));
+				waiting.set(nonce, { userId, channel, ts });
+				return Effect.suspend(() =>
+					waiting.delete(nonce) ? slack.update(channel, ts, "A desk opened up. Onboarding now.") : Effect.void,
+				);
 			});
 
 			const hire = Effect.fn("Hr.hire")(function* (
@@ -293,9 +352,12 @@ export class Hr extends Context.Service<
 						yield* slack.post(event.channel, threadTs, `${badge(personaOf(former))} is already on the clock.`);
 						return;
 					}
+					const requester = yield* slack.userName(user);
+					const seated = yield* waitlist(event.channel, threadTs, user);
 					yield* withSeat(
-						rehire(former, event, threadTs, yield* slack.userName(user), (rehireMatch[2] ?? "").trim()),
+						Effect.andThen(seated, rehire(former, event, threadTs, requester, (rehireMatch[2] ?? "").trim())),
 					).pipe(
+						Effect.ensuring(seated),
 						onboardingFailed(event.channel, threadTs),
 						// A rehire that never started leaves them as they were.
 						Effect.tapCause(() => interns.update(former.number, { status: former.status })),
@@ -325,11 +387,11 @@ export class Hr extends Context.Service<
 				if (!triage.for_intern && !direct) return;
 				const requester = yield* slack.userName(user);
 				const task = triage.task || text;
-				if ((yield* Ref.get(onShift)) >= maxInterns)
-					yield* slack
-						.post(event.channel, threadTs, "All interns are busy. You're on the waitlist.")
-						.pipe(Effect.ignore);
-				yield* withSeat(hire(event, threadTs, requester, task)).pipe(onboardingFailed(event.channel, threadTs));
+				const seated = yield* waitlist(event.channel, threadTs, user);
+				yield* withSeat(Effect.andThen(seated, hire(event, threadTs, requester, task))).pipe(
+					Effect.ensuring(seated),
+					onboardingFailed(event.channel, threadTs),
+				);
 			});
 
 			return Hr.of({
@@ -345,6 +407,24 @@ export class Hr extends Context.Service<
 						Effect.asVoid,
 					);
 				},
+				letGo: ({ nonce, number, userId }) =>
+					Effect.gen(function* () {
+						const offer = waiting.get(nonce);
+						// Only the person waiting can trade someone else's intern for a desk.
+						if (!offer || offer.userId !== userId) return;
+						const intern = yield* interns.byNumber(number);
+						if (Option.isNone(intern) || intern.value.status !== "working") return;
+						waiting.delete(nonce);
+						laidOff.add(number);
+						const who = badge(personaOf(intern.value));
+						yield* slack.update(offer.channel, offer.ts, `<@${userId}> let ${who} go to make room. Onboarding now.`);
+						yield* office.abort(intern.value.conversationId);
+						yield* Effect.logInfo(`${userId} let ${who} go`);
+					}).pipe(
+						Effect.catchCause((cause) => Effect.logError("letting an intern go failed", cause)),
+						Effect.forkDetach(),
+						Effect.asVoid,
+					),
 				recover: Effect.gen(function* () {
 					for (const intern of yield* interns.working) {
 						const p = personaOf(intern);
