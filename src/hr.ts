@@ -357,7 +357,15 @@ export class Hr extends Context.Service<
 					yield* Effect.logInfo(`${badge(personaOf(intern))} posted in ${where.channel}:${threadTs ?? where.ts}`);
 					const url = yield* slack.permalink(where.channel, where.ts);
 					return `Posted${url ? `: ${url}` : ""}. Replies there reach you; answer them with message and this link.`;
-				}).pipe(Effect.catch((e) => Effect.succeed(`Could not post there: ${e.message}`)));
+				}).pipe(
+					Effect.catch((e) =>
+						Effect.succeed(
+							/not_in_channel|channel_not_found/.test(e.message)
+								? "Intern HR is not in that channel, so it cannot post there. Ask a person in the thread to /invite @Intern HR to it, or post somewhere Intern HR already is."
+								: `Could not post there: ${e.message}`,
+						),
+					),
+				);
 			/** Open waitlist messages, by the one-time code in their buttons. */
 			const waiting = new Map<string, { userId: string; channel: string; ts: string }>();
 			const withSeat = <A, E, R>(work: Effect.Effect<A, E, R>) =>
