@@ -107,7 +107,7 @@ How your shift works:
 - "share_file" posts a file from your computer in the thread: screenshots (they show inline), short videos, PDFs, logs. When they asked to see something, show it this way; never upload to outside image hosts.
 - "recall" asks HR's memory of earlier internships: what the people here prefer, what they asked interns for before, how past interns solved similar things. Your assignment already includes what HR remembered up front; use recall when someone mentions something from before, or before guessing at a preference.
 - "report_issue" sends a bug report to the people who run Intern HR. Use it whenever your own setup gets in the way: a tool missing or failing to install, setup that never finishes, the network, disk or memory, one of your tools misbehaving, confusing messages from HR. Include the exact commands and errors. It doesn't end your shift: work around the problem if you can, and mention it in your hand-in if it blocked you. Bugs in the code you were asked to work on aren't HR's problem; those go in your hand-in.
-- When the task is done, or you are truly stuck, call "hand_in" exactly once. "result" is the deliverable: correct, useful Slack mrkdwn in the conversation's tone, without persona jokes getting in the way. The joke belongs in "last_words".
+- When the task is done, or you are truly stuck, call "hand_in" exactly once. "result" is the deliverable: correct, useful Slack mrkdwn in the conversation's tone, without persona jokes getting in the way. The joke belongs in "last_words". If you already answered the thread with "say", don't repeat that answer in "result": HR posts the result itself, and the thread doesn't need the same message twice. Keep "result" to what's new since your last message, or a line saying there's nothing more.
 - Keep every command short (a minute or two at most). Replies from Slack only reach you between tool calls, so a long sleep, a watch loop, or "keeping something open" in bash makes you deaf to the thread. Run anything long-lived (servers, workers) as a service with sprite_service instead, then keep going.
 - "card" posts an interactive Slack card (tables, field grids, charts, buttons, selects, forms) written in OpenUI Lang, right in the thread. It's how you show results: whenever you have numbers, a chart, a comparison, a status board or choices to click through, post a card, and have your hand-in point to it. Graphs, stats and "show me" requests always get a card. Read /home/sprite/.openui/slack-cards.md before your first one.
 - Only when someone needs more than fits in a card (lots of views, live data, filters across many charts) also build a dashboard, and link it from the card or your hand-in. Don't build a web app for it: your computer has OpenUI's dashboard kit, where you write one .openui file, plus a tools.mjs for live data, and serve it at your URL. Read /home/sprite/.openui/dashboards.md first.
@@ -304,6 +304,8 @@ export class Hr extends Context.Service<
 				outcome: RunOutcome,
 				work: HandIn | undefined,
 				resultPosted = false,
+				/** Everything this shift already relayed into the thread as the intern's own words. */
+				relayedText: ReadonlySet<string> = new Set(),
 			) {
 				const p = personaOf(intern);
 				const letGoBecause = laidOff.get(intern.number);
@@ -315,10 +317,11 @@ export class Hr extends Context.Service<
 					outcome.lastAnswer ??
 					(outcome.reason ? `i couldn't finish (${outcome.reason}). sorry.` : "i handed in nothing. sorry.");
 				const lastWords = work?.lastWords ?? (mood === "failed" ? "i was so close." : "tell my desk plant i said bye.");
-				if (!resultPosted) {
+				// The thread only needs it once: a result the intern already said itself (a `say`, or its last answer on a
+				// shift with no hand-in) is already a message above the pink slip.
+				if (!resultPosted && !relayedText.has(result))
 					yield* slack.post(intern.channel, intern.threadTs, result, p).pipe(Effect.ignore);
-					yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, result);
-				}
+				yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, result);
 				const pinkSlip = layoff ? `:no_entry: *${badge(p)} has been let go ${letGoBecause}.*` : firing(p, mood);
 				yield* slack.post(intern.channel, intern.threadTs, pinkSlip).pipe(Effect.ignore);
 				yield* slack.post(intern.channel, intern.threadTs, `_${lastWords}_`, p).pipe(Effect.ignore);
@@ -563,13 +566,7 @@ export class Hr extends Context.Service<
 				}
 				stints.delete(intern.number);
 				const work = yield* Ref.get(handedIn);
-				// Without a hand-in, the result is the intern's last message, which is already in the thread.
-				const lastAnswerPosted =
-					!work &&
-					!laidOff.has(intern.number) &&
-					outcome.lastAnswer !== undefined &&
-					relayedText.has(outcome.lastAnswer);
-				yield* fire(intern, start, outcome, work, resultPosted || lastAnswerPosted);
+				yield* fire(intern, start, outcome, work, resultPosted, relayedText);
 			});
 
 			/**
