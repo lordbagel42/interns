@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
@@ -31,6 +32,9 @@ export class OfficeError extends Schema.TaggedError<OfficeError>()("OfficeError"
 export class NoDesk extends Schema.TaggedError<NoDesk>()("NoDesk", {
 	message: Schema.String,
 }) {}
+
+/** Installs what a fresh Sprite lacks (Postgres, Redis, a headless browser, ...). Takes about four minutes. */
+const PROVISION = readFileSync(new URL("../sprite/provision.sh", import.meta.url), "utf8");
 
 const isSpriteLimit = (e: unknown) => /limited to \d+ sprites|sprite limit/i.test(String(e));
 
@@ -202,9 +206,24 @@ export class Office extends Context.Service<
 					return c;
 				});
 
+			/** Starts the setup script in the background and returns at once; the intern starts working meanwhile. */
+			const provision = (name: string) =>
+				client
+					.sprite(name)
+					.execFileHTTP(
+						"bash",
+						[
+							"-c",
+							"cat > /tmp/provision.sh && chmod +x /tmp/provision.sh && (setsid nohup /tmp/provision.sh > /tmp/provision.log 2>&1 &)",
+						],
+						{ input: PROVISION },
+					);
 			const createSprite = (name: string) =>
 				Effect.tryPromise({
-					try: () => client.createSprite(name),
+					try: async () => {
+						await client.createSprite(name);
+						await provision(name);
+					},
 					catch: (e) =>
 						isSpriteLimit(e)
 							? new NoDesk({ message: String(e) })
@@ -313,6 +332,15 @@ export class Office extends Context.Service<
 					op("fire", async () => {
 						const sprite = client.sprite(name);
 						const policy = await sprite.getNetworkPolicy();
+						// A quick task can end before setup does; freezing mid-apt would leave a broken computer for a rehire.
+						for (let i = 0; i < 60; i++) {
+							const running = await sprite.execFile("pgrep", ["-f", "bash /tmp/provision.sh"]).then(
+								() => true,
+								() => false,
+							);
+							if (!running) break;
+							await new Promise((r) => setTimeout(r, 5000));
+						}
 						const checkpoint = await sprite.createCheckpoint("fired");
 						await checkpoint.processAll(() => {});
 						sprites.release(name);
