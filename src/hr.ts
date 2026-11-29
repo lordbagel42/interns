@@ -33,14 +33,13 @@ import { ignoredByRfc, isStop, type MessageEvent, Slack } from "./slack.ts";
 import { type BoardView, isTeammate, makeTeams } from "./team.ts";
 import { makeWaitlist } from "./waitlist.ts";
 
-/** raygen's Slack user ID: their BUGREPORT anywhere HR can see files a bug report. */
-const MAINTAINER = "U08R4KDL6UF";
-/** BUGREPORT works for raygen plus anyone in BUGREPORT_USERS; "maintainer" below means either. */
-const canBugreport = (user: string, extra: ReadonlyArray<string>) => user === MAINTAINER || extra.includes(user);
+/** BUGREPORT works for MAINTAINER plus anyone in BUGREPORT_USERS: their BUGREPORT anywhere HR can see files a bug report. */
+const canBugreport = (user: string, maintainer: string, extra: ReadonlyArray<string>) =>
+	user === maintainer || extra.includes(user);
 
-/** An empty HIRE_USERS list leaves the door open; a filled one adds raygen plus the IDs it names. */
-const canHire = (user: string, extra: ReadonlyArray<string>) =>
-	extra.length === 0 || user === MAINTAINER || extra.includes(user);
+/** An empty HIRE_USERS list leaves the door open; a filled one adds the maintainer plus the IDs it names. */
+const canHire = (user: string, maintainer: string, extra: ReadonlyArray<string>) =>
+	extra.length === 0 || user === maintainer || extra.includes(user);
 
 /** HR's answer when someone who is not an HR admin asks HR itself to delete, edit, read or change something. */
 const NOT_AN_ADMIN = "Only Intern HR admins can ask HR for that.";
@@ -73,7 +72,7 @@ export class Hr extends Context.Service<
 	static readonly layer = Layer.effect(
 		Hr,
 		Effect.gen(function* () {
-			const { maxInterns, publicUrl, bugreportUsers, hireUsers } = yield* AppConfig;
+			const { maxInterns, publicUrl, bugreportUsers, hireUsers, maintainer } = yield* AppConfig;
 			const watchUrl = (i: Intern) => `${publicUrl}/interns/${i.viewKey}`;
 			const slack = yield* Slack;
 			const office = yield* Office;
@@ -559,7 +558,7 @@ export class Hr extends Context.Service<
 				}
 
 				// A maintainer's BUGREPORT anywhere HR can see it is a bug report about Intern HR itself, not a message to anyone.
-				if (canBugreport(user, bugreportUsers) && /\bBUGREPORT\b/.test(text)) {
+				if (canBugreport(user, maintainer, bugreportUsers) && /\bBUGREPORT\b/.test(text)) {
 					if (!(yield* slack.confirm(event))) return yield* decide("Slack could not confirm it");
 					const id = yield* bugreport(event);
 					return yield* decide(`BUGREPORT: ${id ?? "failed to send"}`);
@@ -627,8 +626,8 @@ export class Hr extends Context.Service<
 						);
 						const targets = named.length > 0 ? named : crew;
 						if (to === "fire") {
-							// Only whoever hired them (or raygen) gets to end someone else's internship.
-							if (who !== lead.requester && user !== MAINTAINER) {
+							// Only whoever hired them (or the maintainer) gets to end someone else's internship.
+							if (who !== lead.requester && user !== maintainer) {
 								yield* slack
 									.post(event.channel, threadTs, `Only ${lead.requester}, who hired ${names}, can fire them.`)
 									.pipe(Effect.ignore);
@@ -712,9 +711,14 @@ export class Hr extends Context.Service<
 				);
 				if (rehireMatch) {
 					if (!(yield* slack.confirm(event))) return yield* decide("Slack could not confirm it");
-					if (!canHire(user, hireUsers)) {
+					if (!canHire(user, maintainer, hireUsers)) {
+						const keeper = maintainer ? yield* slack.userName(maintainer) : "whoever runs Intern HR";
 						yield* slack
-							.post(event.channel, threadTs, "Only people on the hire list can start an intern. Ask raygen to add you.")
+							.post(
+								event.channel,
+								threadTs,
+								`Only people on the hire list can start an intern. Ask ${keeper} to add you.`,
+							)
 							.pipe(Effect.ignore);
 						return yield* decide("rehire refused: not on HIRE_USERS");
 					}
@@ -806,7 +810,7 @@ export class Hr extends Context.Service<
 							.pipe(Effect.ignore);
 					return yield* release;
 				}
-				if (!canHire(user, hireUsers)) {
+				if (!canHire(user, maintainer, hireUsers)) {
 					yield* decide("hire refused: not on HIRE_USERS");
 					return yield* release;
 				}

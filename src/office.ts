@@ -16,7 +16,7 @@ import { createCodingTools } from "@earendil-works/pi-durable/tools";
 import { SpritesClient } from "@fly/sprites";
 import { createSpritesExtension, SpritesEnvPool } from "@flydotio/pi-durable-sprites";
 import { systemPrompt } from "@openuidev/channels/slack";
-import { Context, Effect, Layer, Redacted, Schema } from "effect";
+import { Context, Effect, Layer, Option, Redacted, Schema } from "effect";
 import { AppConfig } from "./config.ts";
 import { makeDrain } from "./drain.ts";
 import type { Subscription, WatchRequest } from "./github.ts";
@@ -247,7 +247,7 @@ export class Office extends Context.Service<
 	static readonly layer = Layer.effect(
 		Office,
 		Effect.gen(function* () {
-			const { spritesToken, dataDir } = yield* AppConfig;
+			const { spritesToken, dataDir, semojiUrl } = yield* AppConfig;
 			const llm = yield* Llm;
 			const client = new SpritesClient(Redacted.value(spritesToken));
 			const sprites = yield* Effect.acquireRelease(
@@ -287,7 +287,7 @@ export class Office extends Context.Service<
 			registry.install(
 				defineExtension({
 					name: "intern",
-					tools: internTools({ desks, watches, stopWatches, stepsOf }),
+					tools: internTools({ desks, watches, stopWatches, stepsOf, semojiUrl: Option.getOrUndefined(semojiUrl) }),
 				}),
 			);
 			// A senior engineer's calls pass the drain: an intern's ask_senior_engineer that is running waits on them.

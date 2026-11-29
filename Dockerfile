@@ -28,4 +28,6 @@ COPY litestream.yml /etc/litestream.yml
 COPY --from=web /web/dist ./web/dist
 COPY --from=openui /openui/dist ./sprite/openui/dist
 ENV NODE_ENV=production DATA_DIR=/data PORT=8080
-CMD ["litestream", "replicate"]
+# Litestream runs the front desk (litestream.yml) and backs its databases up to R2. Without R2 credentials the front desk
+# runs on its own and the volume is the only copy.
+CMD ["sh", "-c", "if [ -n \"$LITESTREAM_ACCESS_KEY_ID\" ]; then exec litestream replicate; else exec node src/main.ts; fi"]

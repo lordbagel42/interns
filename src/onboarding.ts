@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Cause, Effect, Fiber, Option, Ref } from "effect";
 import { Invented, PERSONA_PROMPT, transcript } from "./briefs.ts";
+import { AppConfig } from "./config.ts";
 import { type Intern, Interns } from "./db.ts";
 import { funnyEmoji } from "./emoji.ts";
 import { Llm } from "./llm.ts";
@@ -23,6 +24,7 @@ import { isTeammate } from "./team.ts";
 /** HR's hiring paperwork: a new intern's number, name and persona, their record, and their badge in the thread. */
 export const makeOnboarding = (watchUrl: (intern: Intern) => string) =>
 	Effect.gen(function* () {
+		const { semojiUrl } = yield* AppConfig;
 		const interns = yield* Interns;
 		const llm = yield* Llm;
 		const mailroom = yield* Mailroom;
@@ -58,9 +60,9 @@ export const makeOnboarding = (watchUrl: (intern: Intern) => string) =>
 		/** A new persona for a task: a name nobody had before, a quirk, and a funny custom emoji. */
 		const cast = Effect.fn("Hr.cast")(function* (task: string, lines: ReadonlyArray<ContextLine>, reserved?: number) {
 			const number = reserved ?? (yield* nextNumber);
-			// semoji searches the emoji of the Hack Club Slack, so a new intern can sign a message with a funny custom emoji.
+			// semoji searches the Slack workspace's own emoji, so a new intern can sign a message with a funny custom emoji.
 			// It runs alongside the persona call, so a slow answer does not hold up the hire.
-			const funny = yield* Effect.forkChild(Effect.promise(() => funnyEmoji()));
+			const funny = yield* Effect.forkChild(Effect.promise(() => funnyEmoji(Option.getOrUndefined(semojiUrl))));
 			// The name registry: every name HR gave out, so no intern (teammates included) gets the name of an earlier one.
 			const registry = [...(yield* Ref.get(nameRegistry))];
 			const note =

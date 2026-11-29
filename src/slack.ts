@@ -123,6 +123,10 @@ export class Slack extends Context.Service<
 	Slack,
 	{
 		readonly botUserId: string;
+		/** The workspace's web address without a trailing slash: SLACK_URL, or what Slack says it is. */
+		readonly workspaceUrl: string;
+		/** Where the interns work: ORG_NAME, or the Slack workspace's name. */
+		readonly orgName: string;
 		/** Posts in a thread, as an intern when `persona` is given, otherwise as HR. Returns the message ts. */
 		post(channel: string, threadTs: string, text: string, persona?: Persona): Effect.Effect<string, SlackError>;
 		/** Posts a Block Kit message in a thread, as an intern when `persona` is given, otherwise as HR. Returns its ts. */
@@ -216,7 +220,7 @@ export class Slack extends Context.Service<
 	static readonly layer = Layer.effect(
 		Slack,
 		Effect.gen(function* () {
-			const { slackToken, slackUserToken } = yield* AppConfig;
+			const { slackToken, slackUserToken, slackUrl, orgName } = yield* AppConfig;
 			const sql = yield* SqlClient.SqlClient;
 			const clientOptions = {
 				// The default retries for half an hour; a stuck call should fail fast and show up in the logs.
@@ -248,6 +252,8 @@ export class Slack extends Context.Service<
 
 			const auth = yield* call("auth.test", () => web.auth.test()).pipe(Effect.orDie);
 			const botUserId = auth.user_id ?? "";
+			const workspaceUrl = Option.getOrElse(slackUrl, () => auth.url ?? "https://slack.com").replace(/\/+$/, "");
+			const org = Option.getOrElse(orgName, () => auth.team ?? "the company");
 			yield* Effect.logInfo(`Slack connected as ${auth.user} (${botUserId}) in ${auth.team}`);
 
 			const names = new Map<string, string>();
@@ -388,6 +394,8 @@ export class Slack extends Context.Service<
 
 			return Slack.of({
 				botUserId,
+				workspaceUrl,
+				orgName: org,
 				post: (channel, threadTs, text, persona) =>
 					call("chat.postMessage", () =>
 						web.chat.postMessage({
