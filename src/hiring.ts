@@ -1,6 +1,7 @@
 import { Effect, Fiber, Semaphore } from "effect";
-import { assignment, coordinatorBrief, instructions, teammateBrief } from "./briefs.ts";
+import { assignment, coordinatorBrief, teammateBrief } from "./briefs.ts";
 import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
+import { Mailroom } from "./mailroom.ts";
 import { Memory } from "./memory.ts";
 import { Office } from "./office.ts";
 import { badge, badgeCard, onboarding, type Persona, welcomeBack } from "./persona.ts";
@@ -32,6 +33,7 @@ export const makeHiring = (hr: {
 }) =>
 	Effect.gen(function* () {
 		const interns = yield* Interns;
+		const mailroom = yield* Mailroom;
 		const memory = yield* Memory;
 		const office = yield* Office;
 		const slack = yield* Slack;
@@ -134,7 +136,9 @@ export const makeHiring = (hr: {
 				let mate: Intern;
 				if (former) {
 					if (former.sprite !== coordinator.sprite) yield* office.move(former.conversationId, coordinator.sprite);
-					yield* office.brief(former.conversationId, instructions(personaOf(former))).pipe(Effect.ignore);
+					yield* office
+						.brief(former.conversationId, yield* mailroom.instructions(personaOf(former)))
+						.pipe(Effect.ignore);
 					mate = {
 						...former,
 						sprite: coordinator.sprite,
@@ -232,7 +236,7 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 				sprite = fresh.name;
 			}
 			// Hired under older instructions, they would not know about tools added since.
-			yield* office.brief(former.conversationId, instructions(p)).pipe(Effect.ignore);
+			yield* office.brief(former.conversationId, yield* mailroom.instructions(p)).pipe(Effect.ignore);
 			const intern: Intern = {
 				...former,
 				sprite,

@@ -47,6 +47,10 @@ export class AppConfig extends Context.Service<
 		readonly hireUsers: ReadonlyArray<string>;
 		/** A Claude Code OAuth token from `claude setup-token`, for the senior engineer; off without it. */
 		readonly claudeToken: Option.Option<Redacted.Redacted>;
+		/** Shared with the intern-mail Worker (mail/): it signs mailbox keys and the Worker's notes; email is off without it. */
+		readonly mailSecret: Option.Option<Redacted.Redacted>;
+		/** The intern-mail Worker, where HR opens each intern's mailbox. */
+		readonly mailUrl: string;
 		/** Slack user IDs, besides raygen, that Intern HR's back office takes orders from: logs, settings, any HR message. */
 		readonly hrAdmins: ReadonlyArray<string>;
 		/** Honcho, where HR remembers people and past internships; memory is off without a key. */
@@ -99,6 +103,8 @@ export const AppConfigLive = Layer.effect(
 				),
 			),
 			claudeToken: yield* Config.option(Config.Redacted("CLAUDE_CODE_OAUTH_TOKEN")),
+			mailSecret: yield* Config.option(Config.Redacted("MAIL_SECRET")),
+			mailUrl: yield* Config.String("MAIL_URL").pipe(Config.withDefault("https://intern-mail.raygen.dev")),
 			honcho: Option.map(yield* Config.option(Config.Redacted("HONCHO_API_KEY")), (key) => ({
 				key,
 				workspace: "hack-club-interns",

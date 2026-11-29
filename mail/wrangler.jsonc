@@ -1,0 +1,21 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "intern-mail",
+	"main": "src/index.ts",
+	"account_id": "2fa4104b17af8808577f12883fa657b1",
+	"compatibility_date": "2026-11-28",
+	"compatibility_flags": ["nodejs_compat"],
+	"workers_dev": false,
+	"routes": [{ "pattern": "intern-mail.raygen.dev", "custom_domain": true }],
+	"observability": { "enabled": true },
+	"send_email": [{ "name": "EMAIL" }],
+	"durable_objects": { "bindings": [{ "name": "POST_OFFICE", "class_name": "PostOffice" }] },
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["PostOffice"] }],
+	"vars": {
+		"DOMAIN": "interns.raygen.dev",
+		"ZONE_ID": "dedfd8260cfbf60752eedced0b5d66d1",
+		"FRONT_DESK": "https://interns.raygen.dev"
+	}
+	// Secrets: GATEWAY_TOKEN (the Sprites connector's credential), MAIL_SECRET (shared with the front desk),
+	// CF_API_TOKEN (Email Routing Rules Write on raygen.dev, to give each intern a routing rule).
+}

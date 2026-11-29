@@ -9,11 +9,13 @@ import { Github } from "./github.ts";
 import { Hr } from "./hr.ts";
 import { Routes } from "./http.ts";
 import { Llm } from "./llm.ts";
+import { Mailroom } from "./mailroom.ts";
 import { Memory } from "./memory.ts";
 import { Office } from "./office.ts";
 import { Slack } from "./slack.ts";
 
-const Base = Layer.mergeAll(Interns.layer, Slack.layer, Office.layer, Memory.layer, Github.layer).pipe(
+const Base = Mailroom.layer.pipe(
+	Layer.provideMerge(Layer.mergeAll(Interns.layer, Slack.layer, Office.layer, Memory.layer, Github.layer)),
 	Layer.provideMerge(Llm.layer),
 	Layer.provideMerge(DbLive),
 	Layer.provideMerge(AppConfigLive),

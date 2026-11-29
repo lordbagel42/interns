@@ -4,6 +4,7 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { AppConfig } from "./config.ts";
 import { Interns } from "./db.ts";
 import { Hr } from "./hr.ts";
+import { Mailroom } from "./mailroom.ts";
 import { Office } from "./office.ts";
 import { portrait } from "./persona.ts";
 import { Envelope, MessageEvent, Slack } from "./slack.ts";
@@ -172,4 +173,25 @@ const transcript = HttpRouter.add(
 
 const health = HttpRouter.add("GET", "/healthz", HttpServerResponse.text("ok"));
 
-export const Routes = Layer.mergeAll(slackEvents, slackInteractivity, wall, home, watch, teamPage, transcript, health);
+/** The intern-mail Worker's note that an intern got mail. */
+const mailArrived = HttpRouter.add(
+	"POST",
+	"/mail/arrived",
+	Effect.gen(function* () {
+		const request = yield* HttpServerRequest.HttpServerRequest;
+		const real = yield* (yield* Mailroom).arrived(request.headers.authorization, yield* request.json);
+		return HttpServerResponse.empty({ status: real ? 204 : 401 });
+	}).pipe(Effect.orElseSucceed(() => HttpServerResponse.empty({ status: 400 }))),
+);
+
+export const Routes = Layer.mergeAll(
+	slackEvents,
+	slackInteractivity,
+	wall,
+	home,
+	watch,
+	teamPage,
+	transcript,
+	health,
+	mailArrived,
+);

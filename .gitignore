@@ -5,3 +5,4 @@ node_modules/
 slack/.slack/cache/
 web/dist/
 sprite/openui/dist/
+mail/.wrangler/

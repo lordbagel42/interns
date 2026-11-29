@@ -57,8 +57,10 @@ const openuiFiles = (): Record<string, string> => {
 	return { ...kit, "slack-cards.md": CARD_GUIDE };
 };
 
-/** The firecrawl command, installed on each reset like the OpenUI files, so a deploy updates it on every desk. */
-const FIRECRAWL = readFileSync(new URL("../sprite/firecrawl", import.meta.url), "utf8");
+/** Commands from sprite/ installed on each reset like the OpenUI files, so a deploy updates them on every desk. */
+const COMMANDS = Object.fromEntries(
+	["firecrawl", "mail"].map((name) => [name, readFileSync(new URL(`../sprite/${name}`, import.meta.url), "utf8")]),
+);
 
 /** Firecrawl's official agent skills, by path under the desk's shared skills directory, beside the gateway skill. */
 const FIRECRAWL_SKILLS = (() => {
@@ -339,13 +341,14 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) fs.
 							],
 							{ input: JSON.stringify(openui) },
 						);
-						await client
-							.sprite(name)
-							.execFileHTTP(
-								"bash",
-								["-c", "sudo tee /usr/local/bin/firecrawl >/dev/null && sudo chmod +x /usr/local/bin/firecrawl"],
-								{ input: FIRECRAWL },
-							);
+						for (const [command, script] of Object.entries(COMMANDS))
+							await client
+								.sprite(name)
+								.execFileHTTP(
+									"bash",
+									["-c", `sudo tee /usr/local/bin/${command} >/dev/null && sudo chmod +x /usr/local/bin/${command}`],
+									{ input: script },
+								);
 						await client.sprite(name).execFileHTTP(
 							"node",
 							[

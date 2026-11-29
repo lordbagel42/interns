@@ -1,0 +1,109 @@
+#!/usr/bin/env node
+// mail: an intern's own name@interns.raygen.dev mailbox, through the intern-mail Sprites connector (mail/ in the
+// Intern HR repo). The key comes from the intern's brief, because teammates share one desk.
+
+const USAGE = `mail: your mailbox at name@interns.raygen.dev. Put your mailbox key from your brief in MAIL_KEY.
+
+  MAIL_KEY=<key> mail whoami                  your address and limits
+  MAIL_KEY=<key> mail inbox [--after ID]      newest mail first (--limit N, default 20)
+  MAIL_KEY=<key> mail read ID [--html]        one message (marks it read)
+  MAIL_KEY=<key> mail attachment ID N [FILE]  save attachment N of message ID
+  MAIL_KEY=<key> mail wait [SECONDS]          wait (max 90 s) for new mail, then show it
+  MAIL_KEY=<key> mail send --to ADDR --subject TEXT [--cc ADDR] [--text TEXT | --html FILE] [--reply ID]
+                                              the body comes from --text, --html or stdin; --reply ID answers a message
+  MAIL_KEY=<key> mail sent                    mail you sent`;
+
+const die = (message) => {
+	console.error(message);
+	process.exit(1);
+};
+const args = process.argv.slice(2);
+const flag = (name) => {
+	const i = args.indexOf(`--${name}`);
+	if (i < 0) return undefined;
+	const value = args[i + 1];
+	args.splice(i, 2);
+	return value ?? "";
+};
+const has = (name) => {
+	const i = args.indexOf(`--${name}`);
+	if (i >= 0) args.splice(i, 1);
+	return i >= 0;
+};
+
+const key = flag("key") ?? process.env.MAIL_KEY;
+const [command, ...rest] = args;
+if (!command || command === "help" || command === "--help") die(USAGE);
+if (!key) die("Set MAIL_KEY to the mailbox key from your brief, like: MAIL_KEY=<key> mail inbox");
+
+const list = await fetch("https://api.sprites.dev/v1/gateway/list").then((r) => r.json());
+const base = list.connections?.find((c) => c.display_name === "intern-mail")?.gateway_base_url;
+if (!base) die("The intern-mail connector is missing from the gateway. Report it with report_issue.");
+
+const call = async (path, init) => {
+	const res = await fetch(`${base}/m/${encodeURIComponent(key)}${path}`, init);
+	if (!res.ok) die(`mail: ${res.status} ${(await res.text()).slice(0, 500)}`);
+	return res;
+};
+const show = (m) =>
+	`#${m.id} ${m.read ? " " : "*"} ${m.date.slice(0, 16).replace("T", " ")}  ${m.from}${m.to && command === "sent" ? ` -> ${m.to}` : ""}\n    ${m.subject}${m.attachments.length ? `  [${m.attachments.length} attachment(s)]` : ""}`;
+const stdin = async () => {
+	if (process.stdin.isTTY) return "";
+	let text = "";
+	for await (const chunk of process.stdin) text += chunk;
+	return text;
+};
+
+if (command === "whoami") console.log(JSON.stringify(await (await call("/")).json(), null, 2));
+else if (command === "inbox" || command === "sent") {
+	const q = new URLSearchParams({ after: flag("after") ?? "0", limit: flag("limit") ?? "20" });
+	const mail = await (await call(`/${command}?${q}`)).json();
+	console.log(mail.length ? mail.map(show).join("\n") : command === "inbox" ? "No mail." : "You sent nothing.");
+	if (command === "inbox" && mail.length) console.log("\n* = unread. Read one with: mail read ID");
+} else if (command === "read") {
+	const id = rest[0] ?? die("Usage: mail read ID");
+	const m = await (await call(`/messages/${id}${has("html") ? "?html" : ""}`)).json();
+	console.log(`From: ${m.from}\nTo: ${m.to}\nDate: ${m.date}\nSubject: ${m.subject}`);
+	for (const a of m.attachments) console.log(`Attachment ${a.n}: ${a.filename} (${a.type}, ${a.size} bytes)`);
+	console.log(`\n${m.html ?? m.text}`);
+	if (m.has_html && !m.html) console.log("\n(This mail also has HTML. Add --html to see it.)");
+} else if (command === "attachment") {
+	const [id, n, file] = rest;
+	if (!id || !n) die("Usage: mail attachment ID N [FILE]");
+	const meta = await (await call(`/messages/${id}`)).json();
+	const out = file ?? meta.attachments[Number(n)]?.filename ?? `attachment-${id}-${n}`;
+	const { writeFileSync } = await import("node:fs");
+	writeFileSync(out, Buffer.from(await (await call(`/messages/${id}/attachments/${n}`)).arrayBuffer()));
+	console.log(`Saved ${out}`);
+} else if (command === "wait") {
+	const until = Date.now() + Math.min(Number(rest[0] ?? 60) || 60, 90) * 1000;
+	const newest = (await (await call("/inbox?limit=1")).json())[0]?.id ?? 0;
+	for (;;) {
+		const mail = await (await call(`/inbox?after=${newest}`)).json();
+		if (mail.length) {
+			console.log(mail.map(show).join("\n"));
+			break;
+		}
+		if (Date.now() > until) {
+			console.log("No new mail yet. HR also tells you when mail arrives.");
+			break;
+		}
+		await new Promise((r) => setTimeout(r, 4000));
+	}
+} else if (command === "send") {
+	const html = flag("html");
+	const reply = flag("reply");
+	const body = {
+		to: flag("to"),
+		cc: flag("cc"),
+		subject: flag("subject"),
+		reply_to_id: reply ? Number(reply) : undefined,
+		text: flag("text"),
+	};
+	if (html !== undefined) body.html = (await import("node:fs")).readFileSync(html, "utf8");
+	if (!body.text && !body.html) body.text = await stdin();
+	const res = await (
+		await call("/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+	).json();
+	console.log(`Sent #${res.id} to ${res.to.join(", ")}: ${res.subject}`);
+} else die(USAGE);

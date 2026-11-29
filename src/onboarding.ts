@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { Cause, Effect, Fiber, Option, Ref } from "effect";
-import { Invented, instructions, PERSONA_PROMPT, transcript } from "./briefs.ts";
+import { Invented, PERSONA_PROMPT, transcript } from "./briefs.ts";
 import { type Intern, Interns } from "./db.ts";
 import { funnyEmoji } from "./emoji.ts";
 import { Llm } from "./llm.ts";
+import { Mailroom } from "./mailroom.ts";
 import { Office } from "./office.ts";
 import {
 	badge,
@@ -24,6 +25,7 @@ export const makeOnboarding = (watchUrl: (intern: Intern) => string) =>
 	Effect.gen(function* () {
 		const interns = yield* Interns;
 		const llm = yield* Llm;
+		const mailroom = yield* Mailroom;
 		const office = yield* Office;
 		const slack = yield* Slack;
 
@@ -91,7 +93,7 @@ export const makeOnboarding = (watchUrl: (intern: Intern) => string) =>
 				printAt?: string;
 			},
 		) {
-			const conversationId = yield* office.hire(at.sprite, instructions(persona));
+			const conversationId = yield* office.hire(at.sprite, yield* mailroom.instructions(persona));
 			const intern: Intern = {
 				...persona,
 				sprite: at.sprite,

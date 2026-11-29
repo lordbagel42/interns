@@ -6,3 +6,4 @@ slack/.slack
 **/node_modules
 web/dist
 sprite/openui/dist
+mail
