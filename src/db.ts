@@ -13,8 +13,11 @@ export const Intern = Schema.Struct({
 	school: Schema.String,
 	sprite: Schema.String,
 	conversationId: Schema.Int,
-	/** Retired interns lost their Sprite to make room; their memory and Wall entry stay. */
-	status: Schema.Literals(["working", "fired", "retired"]),
+	/**
+	 * `on_leave` interns wait for an event in the database, with no desk; HR claims them a fresh one at the wake.
+	 * Retired interns lost their Sprite to make room; their memory and Wall entry stay.
+	 */
+	status: Schema.Literals(["working", "fired", "retired", "on_leave"]),
 	channel: Schema.String,
 	threadTs: Schema.String,
 	requester: Schema.String,
@@ -34,6 +37,23 @@ export const Intern = Schema.Struct({
 	team: Schema.NullOr(Schema.Int),
 });
 export type Intern = typeof Intern.Type;
+
+/** Why and when HR wakes an intern on leave. `trigger` is JSON, so a later kind keeps its own fields. */
+export const Leave = Schema.Struct({
+	id: Schema.Int,
+	intern: Schema.Int,
+	channel: Schema.String,
+	threadTs: Schema.String,
+	/** A Trigger from leave.ts, as JSON. */
+	trigger: Schema.String,
+	/** What the intern does when HR wakes them; the intern writes it before the leave starts. */
+	task: Schema.String,
+	/** When HR wakes them, in milliseconds since the epoch. */
+	firesAt: Schema.Number,
+	state: Schema.Literals(["waiting", "woken", "cancelled"]),
+});
+export type Leave = typeof Leave.Type;
+const decodeLeaves = Schema.decodeUnknownEffect(Schema.Array(Leave));
 
 export const personaOf = (i: Intern): Persona => ({
 	name: i.name,
@@ -87,6 +107,14 @@ export class Interns extends Context.Service<
 		savePendingHire(key: string, event: string): Effect.Effect<void>;
 		dropPendingHire(key: string): Effect.Effect<void>;
 		readonly pendingHires: Effect.Effect<ReadonlyArray<{ key: string; event: string; at: number }>>;
+		/** Leaves still waiting for their event, soonest first. */
+		readonly leaves: Effect.Effect<ReadonlyArray<Leave>>;
+		/** The leave an intern is waiting on, if any. */
+		leaveOf(intern: number): Effect.Effect<Option.Option<Leave>>;
+		/** Records a leave; returns its ID. */
+		saveLeave(leave: Omit<Leave, "id" | "state">): Effect.Effect<number>;
+		/** Takes a leave off the list: woken by its event, or cancelled before it. False when it was already off. */
+		endLeave(id: number, state: "woken" | "cancelled"): Effect.Effect<boolean>;
 	}
 >()("interns/Interns") {
 	static readonly layer = Layer.effect(
@@ -145,6 +173,26 @@ export class Interns extends Context.Service<
 				pendingHires: sql<{ key: string; event: string; at: number }>`SELECT key, event, at FROM pending_hires`.pipe(
 					Effect.orDie,
 				),
+				leaves: sql`SELECT * FROM leaves WHERE state = 'waiting' ORDER BY firesAt`.pipe(
+					Effect.flatMap(decodeLeaves),
+					Effect.orDie,
+				),
+				leaveOf: (intern) =>
+					sql`SELECT * FROM leaves WHERE intern = ${intern} AND state = 'waiting' ORDER BY firesAt DESC LIMIT 1`.pipe(
+						Effect.flatMap(decodeLeaves),
+						Effect.orDie,
+						Effect.map((xs) => Option.fromNullishOr(xs[0])),
+					),
+				saveLeave: (leave) =>
+					sql`INSERT INTO leaves ${sql.insert({ ...leave, state: "waiting" })} RETURNING id`.pipe(
+						Effect.map((rows) => Number((rows[0] as { id: number }).id)),
+						Effect.orDie,
+					),
+				endLeave: (id, state) =>
+					sql`UPDATE leaves SET state = ${state} WHERE id = ${id} AND state = 'waiting' RETURNING id`.pipe(
+						Effect.map((rows) => rows.length > 0),
+						Effect.orDie,
+					),
 				claimEvent: (eventId) =>
 					sql`INSERT OR IGNORE INTO slack_events (id, at) VALUES (${eventId}, ${Date.now()}) RETURNING id`.pipe(
 						Effect.map((r) => r.length > 0),
@@ -228,6 +276,23 @@ const Migrations = SqliteMigrator.layer({
 			const sql = yield* SqlClient.SqlClient;
 			yield* sql`ALTER TABLE desks ADD COLUMN outOfOrder TEXT`;
 			yield* sql`ALTER TABLE desks ADD COLUMN outOfOrderSince INTEGER`;
+		}),
+		"0010_leaves": Effect.gen(function* () {
+			const sql = yield* SqlClient.SqlClient;
+			// An intern on leave: the event they wait for, the task they left for themselves, and the state of that wait.
+			// This table is in front-desk.sqlite, which Litestream streams to R2, so a leave outlives a restart and a lost
+			// volume. The intern keeps no desk: the desk is free to take and to wipe, and the wake claims a fresh one.
+			yield* sql`CREATE TABLE leaves (
+				id INTEGER PRIMARY KEY,
+				intern INTEGER NOT NULL,
+				channel TEXT NOT NULL,
+				threadTs TEXT NOT NULL,
+				trigger TEXT NOT NULL,
+				task TEXT NOT NULL,
+				firesAt INTEGER NOT NULL,
+				state TEXT NOT NULL
+			)`;
+			yield* sql`CREATE INDEX leaves_waiting ON leaves (state, firesAt)`;
 		}),
 	}),
 });

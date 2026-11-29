@@ -19,7 +19,7 @@ export type Intern = {
 	number: number;
 	name: string;
 	school: string;
-	status: "working" | "fired" | "retired";
+	status: "working" | "fired" | "retired" | "on_leave";
 	jobTitle: string | null;
 };
 export type Transcript = { intern: Intern; steps: Step[]; team: Team | null };

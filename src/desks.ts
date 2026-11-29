@@ -45,7 +45,8 @@ export const makeDesks = Effect.gen(function* () {
 					const everyone = yield* interns.all;
 					const people = new Map(everyone.map((i) => [i.number, i]));
 					const at = (d: Desk) => (d.occupant === null ? undefined : people.get(d.occupant));
-					// A team shares one desk: it stays busy while anyone at it is still working.
+					// A team shares one desk: it stays busy while anyone at it is still working. An intern on leave keeps
+					// no desk: the desk is free to take, and the intern's leave is in the database instead.
 					const busy = new Set(everyone.filter((i) => i.status === "working").map((i) => i.sprite));
 					const free = desks.filter((d) => !busy.has(d.name) && !refreshing.has(d.name) && d.outOfOrder === null);
 					const pick =
@@ -55,8 +56,14 @@ export const makeDesks = Effect.gen(function* () {
 					const previous = at(pick);
 					const evicted = previous && previous.number !== number ? previous : undefined;
 					if (evicted) {
-						yield* interns.update(evicted.number, { status: "retired" });
-						yield* Effect.logInfo(`${badge(personaOf(evicted))} retired; ${pick.name} goes to #${number}`);
+						// An intern on leave keeps the leave, not the desk: their row and their wake are in the database.
+						if (evicted.status !== "on_leave") {
+							yield* interns.update(evicted.number, { status: "retired" });
+							yield* Effect.logInfo(`${badge(personaOf(evicted))} retired; ${pick.name} goes to #${number}`);
+						} else
+							yield* Effect.logInfo(
+								`${pick.name} goes to #${number}; on-leave ${badge(personaOf(evicted))} wakes elsewhere`,
+							);
 					}
 					yield* interns.saveDesk({ ...pick, occupant: number });
 					return { desk: pick, evicted };
@@ -64,7 +71,7 @@ export const makeDesks = Effect.gen(function* () {
 			);
 			if (claimed) {
 				// The evicted intern's demos lived on that desk; tell their thread before the desk is wiped.
-				if (claimed.evicted)
+				if (claimed.evicted && claimed.evicted.status !== "on_leave")
 					yield* tellEvicted(claimed.evicted, claimed.desk.name, `went to Intern #${number.toLocaleString("en-US")}`);
 				return claimed.desk;
 			}
@@ -218,7 +225,12 @@ export const makeDesks = Effect.gen(function* () {
 						);
 					// A hire claims the desk before the intern starts working there; until then only `occupant` shows it.
 					const occupant = everyone.find((i) => i.number === desk.occupant);
-					if (desk.occupant !== null && occupant?.status !== "fired" && occupant?.status !== "retired")
+					if (
+						desk.occupant !== null &&
+						occupant?.status !== "fired" &&
+						occupant?.status !== "retired" &&
+						occupant?.status !== "on_leave"
+					)
 						return yield* Effect.fail(
 							`${name} is being set up for Intern #${desk.occupant.toLocaleString("en-US")}. Take another desk, or wait until that shift ends.`,
 						);

@@ -11,7 +11,7 @@ import {
 } from "./briefs.ts";
 import { makeReporter } from "./bug-report.ts";
 import { AppConfig } from "./config.ts";
-import { type Intern, Interns, personaOf } from "./db.ts";
+import { type Intern, Interns, type Leave, personaOf } from "./db.ts";
 import { makeDesks } from "./desks.ts";
 import { makeElsewhere } from "./elsewhere.ts";
 import { makeEngineers } from "./engineers.ts";
@@ -19,6 +19,8 @@ import { makeEyes } from "./eyes.ts";
 import { makeFiring } from "./firing.ts";
 import { Github } from "./github.ts";
 import { makeHiring } from "./hiring.ts";
+import { decodeTrigger, describeWait, encodeTrigger, parseLeave } from "./leave.ts";
+import { makeLeaves } from "./leaves.ts";
 import { Llm } from "./llm.ts";
 import { Memory } from "./memory.ts";
 import { type HandIn, Office, type RunOutcome, type Desk as Tools } from "./office.ts";
@@ -237,6 +239,8 @@ export class Hr extends Context.Service<
 						Effect.ignore,
 					);
 				let live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
+				/** A leave the intern asked for this run; HR parks them once the run ends and wakes them at the trigger. */
+				const leaveAsked = yield* Ref.make<Leave | undefined>(undefined);
 				const desk: Tools = {
 					say: (text) => inOrder(post(text)),
 					message: (to, text) => Effect.runPromise(postElsewhere(intern, to, text)),
@@ -264,6 +268,33 @@ export class Hr extends Context.Service<
 									),
 								)
 								.pipe(Effect.mapError((e) => new Error(e.message))),
+						),
+					leave: (until, task) =>
+						Effect.runPromise(
+							Effect.gen(function* () {
+								const parsed = parseLeave(until);
+								if (!parsed.ok) return `HR did not put you on leave: ${parsed.reason}`;
+								const trigger = parsed.trigger;
+								const saved = {
+									intern: intern.number,
+									channel: intern.channel,
+									threadTs: intern.threadTs,
+									trigger: encodeTrigger(trigger),
+									task,
+									firesAt: trigger.at,
+								};
+								const id = yield* interns.saveLeave(saved);
+								const leave: Leave = { ...saved, id, state: "waiting" };
+								yield* Ref.set(leaveAsked, leave);
+								yield* Effect.promise(() =>
+									inOrder(
+										post(
+											`:hourglass_flowing_sand: ${p.name} is on leave until ${trigger.text} (${describeWait(trigger.at)}). Their desk goes back to the pool meanwhile. HR wakes them then to: ${task.slice(0, 500)}`,
+										),
+									),
+								);
+								return `HR put you on leave until ${trigger.text}. The leave is saved in HR's database, and your desk goes back to the pool: another hire may take it and wipe it, so put anything the wake needs in the task text. Stop now: no more work this shift. HR wakes you then with: ${task}`;
+							}),
 						),
 					recall: (question) => Effect.runPromise(memory.recall(question)),
 					team: teamwork(intern),
@@ -396,6 +427,8 @@ export class Hr extends Context.Service<
 								: `Stopped after ${seconds}s: ${outcome.reason ?? "something went wrong"}`,
 						true,
 					);
+					// An intern who asked for leave stops here, before HR would keep them lingering for replies.
+					if (yield* Ref.get(leaveAsked)) break;
 					const work = yield* Ref.get(handedIn);
 					const halted = stopped.delete(intern.number);
 					if (!halted && (intern.rehires === 0 || !work || laidOff.has(intern.number))) break;
@@ -459,9 +492,20 @@ export class Hr extends Context.Service<
 					live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
 				}
 				stints.delete(intern.number);
+				// On leave: the intern leaves the desk, and HR wakes them at the trigger, at whatever desk is free then.
+				const leave = yield* Ref.get(leaveAsked);
+				if (leave) {
+					lingering.delete(intern.number);
+					yield* interns.update(intern.number, { status: "on_leave" });
+					yield* office.fire(intern.sprite);
+					yield* Effect.logInfo(`${badge(p)} is on leave until ${decodeTrigger(leave.trigger).text}`);
+					return;
+				}
 				const work = yield* Ref.get(handedIn);
 				yield* fire(intern, start, outcome, work, resultPosted, relayedText);
 			});
+
+			const { wake, wakeDue } = yield* makeLeaves({ claimDesk, withSeat, shift });
 
 			const route: (event: MessageEvent) => Effect.Effect<void, unknown> = Effect.fn("Hr.route")(function* (
 				event: MessageEvent,
@@ -525,6 +569,18 @@ export class Hr extends Context.Service<
 					(yield* slack.confirm(event))
 				)
 					return yield* backOffice.handle(event);
+
+				// A reply in the thread of an intern on leave wakes them early with it, and ends their leave.
+				if (event.thread_ts) {
+					const away = (yield* interns.inThread(event.channel, event.thread_ts)).find((i) => i.status === "on_leave");
+					const leave = away ? Option.getOrUndefined(yield* interns.leaveOf(away.number)) : undefined;
+					if (away && leave && (yield* slack.confirm(event))) {
+						const who = yield* slack.userName(user);
+						yield* wake(away, leave, `${who} replied in your thread before your leave ended:\n${text}`);
+						yield* slack.react(event.channel, event.ts, "eyes");
+						return;
+					}
+				}
 
 				// A reply in a working intern's thread usually goes to that intern; triage skips chatter and spots new requests.
 				let confirmed = false;
@@ -799,6 +855,11 @@ export class Hr extends Context.Service<
 							Effect.forkDetach(),
 						);
 					}
+					// Leaves wait on a timer, and a leave row is in the database, so a deploy wakes them on time.
+					yield* Effect.repeat(
+						wakeDue.pipe(Effect.catchCause((cause) => Effect.logError("waking interns on leave failed", cause))),
+						Schedule.spaced("20 seconds"),
+					).pipe(Effect.forkDetach);
 					for (const intern of yield* interns.working) {
 						yield* Effect.logInfo(`rejoining ${badge(personaOf(intern))} after a restart`);
 						yield* withSeat(shift(intern, undefined)).pipe(

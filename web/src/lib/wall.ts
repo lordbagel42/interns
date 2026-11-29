@@ -5,7 +5,7 @@ export type FormerIntern = {
 	/** Their face, the same picture as their Slack avatar and badge photo. */
 	portrait: string;
 	school: string;
-	status: "working" | "fired" | "retired";
+	status: "working" | "fired" | "retired" | "on_leave";
 	jobTitle: string | null;
 	mood: "smug" | "fine" | "panicking" | "failed" | null;
 	lastWords: string | null;

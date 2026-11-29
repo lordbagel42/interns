@@ -122,6 +122,11 @@ export type Desk = {
 	recall(question: string): Promise<string | undefined>;
 	/** Listens for new GitHub events and delivers each to the intern as a message between its tool calls. */
 	watch(request: WatchRequest): Promise<Subscription>;
+	/**
+	 * Puts the intern on leave until the event `until` names, with the task they do when it happens. Resolves to what HR
+	 * says back: the leave is on, or why it is not.
+	 */
+	leave(until: string, task: string): Promise<string>;
 	/** The team's shared board; resolves to what the intern hears back. Solo interns get a note that they work alone. */
 	team(request: TeamRequest): Promise<string>;
 	/** A coordinator hires a teammate onto their desk; resolves to what the coordinator hears back. */
