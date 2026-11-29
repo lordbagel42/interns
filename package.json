@@ -1,6 +1,7 @@
 {
 	"name": "disposable-interns",
 	"private": true,
+	"license": "MIT",
 	"type": "module",
 	"description": "hey intern, <task>. A fresh intern does it in its own Fly Sprite, then gets fired.",
 	"engines": {
