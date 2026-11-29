@@ -38,5 +38,10 @@
 		"oxlint": "^1.95.0",
 		"shellcheck": "^4.1.0",
 		"typescript": "^5.9.3"
+	},
+	"pnpm": {
+		"patchedDependencies": {
+			"@flydotio/pi-durable-sprites@0.1.0": "patches/@flydotio__pi-durable-sprites@0.1.0.patch"
+		}
 	}
 }

@@ -20,6 +20,7 @@ RUN dpkg -i /tmp/litestream.deb && rm /tmp/litestream.deb
 WORKDIR /app
 RUN corepack enable
 COPY package.json pnpm-lock.yaml ./
+COPY patches ./patches
 RUN CI=true pnpm install --frozen-lockfile --prod
 COPY src ./src
 COPY sprite ./sprite

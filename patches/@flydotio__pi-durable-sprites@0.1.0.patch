@@ -1,0 +1,13 @@
+diff --git a/dist/extension.js b/dist/extension.js
+index d96df1a2e31012d459561a0650c7c057044e4a65..874e5600322fd3c0b4b903d24da3b8b856c16825 100644
+--- a/dist/extension.js
++++ b/dist/extension.js
+@@ -27,7 +27,7 @@ async function drainLogs(stream, api) {
+             api.output(`[${event.type}]\n`);
+     });
+ }
+-const text = (value) => ({ content: [{ type: "text", text: value }] });
++const text = (value) => ({ output: [{ type: "text", text: value }] });
+ const checkpoint = defineTool({
+     name: "sprite_checkpoint",
+     description: "Save a checkpoint of the whole Sprite: its files, installed packages and services. Take one before risky changes; sprite_restore returns to it.",
