@@ -1,0 +1,11 @@
+{
+  "apps": {
+    "E09V59WQY1E": {
+      "app_id": "A0CMKDGNZ43",
+      "enterprise_id": "E09V59WQY1E",
+      "team_domain": "hackclub",
+      "team_id": "E09V59WQY1E"
+    }
+  },
+  "default": "hackclub"
+}

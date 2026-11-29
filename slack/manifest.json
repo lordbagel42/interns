@@ -1,0 +1,40 @@
+{
+	"_metadata": { "major_version": 2, "minor_version": 1 },
+	"display_information": {
+		"name": "Intern HR",
+		"description": "hey intern, <task>. A fresh intern does it, then gets fired.",
+		"background_color": "#1a1a1a"
+	},
+	"features": {
+		"bot_user": { "display_name": "Intern HR", "always_online": true },
+		"app_home": {
+			"messages_tab_enabled": true,
+			"messages_tab_read_only_enabled": false
+		}
+	},
+	"oauth_config": {
+		"scopes": {
+			"bot": [
+				"app_mentions:read",
+				"channels:history",
+				"channels:read",
+				"groups:history",
+				"im:history",
+				"chat:write",
+				"chat:write.customize",
+				"reactions:write",
+				"users:read"
+			]
+		}
+	},
+	"settings": {
+		"event_subscriptions": {
+			"request_url": "https://intern-front-desk.fly.dev/slack/events",
+			"bot_events": ["app_mention", "message.channels", "message.groups", "message.im"]
+		},
+		"interactivity": { "is_enabled": false },
+		"org_deploy_enabled": true,
+		"socket_mode_enabled": false,
+		"token_rotation_enabled": false
+	}
+}
