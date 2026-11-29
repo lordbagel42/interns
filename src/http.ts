@@ -5,6 +5,7 @@ import { AppConfig } from "./config.ts";
 import { Interns } from "./db.ts";
 import { Hr } from "./hr.ts";
 import { Mailroom } from "./mailroom.ts";
+import { mcp } from "./mcp.ts";
 import { Office } from "./office.ts";
 import { portrait } from "./persona.ts";
 import { Envelope, MessageEvent, Slack } from "./slack.ts";
@@ -194,4 +195,5 @@ export const Routes = Layer.mergeAll(
 	transcript,
 	health,
 	mailArrived,
+	mcp,
 );

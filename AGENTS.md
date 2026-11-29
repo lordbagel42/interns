@@ -9,6 +9,10 @@
 - Run `pnpm format` to fix Biome's formatting and import order.
 - Do not turn off a lint rule, raise a limit, or add an ignore comment to make CI pass. Fix the code. Change `biome.json` or `.oxlintrc.json` only when that is the task.
 
+## Testing on desks
+
+- The desks (`intern-desk-N` Sprites) are production. Before you run anything on one, take it out of order with the `intern-front-desk` MCP server's `mark_desk_out_of_order` tool, so HR assigns no intern there while you test, and put it back with `return_desk_to_service` when you are done. That server is the front desk's `/mcp` endpoint (`src/mcp.ts`), authenticated with the `MCP_TOKEN` Fly secret; it also runs commands on the front desk and on Sprites, queries the production databases, and calls the Sprites and Slack APIs.
+
 ## Finishing a thread
 
 - When a small task is done, archive its Amp thread yourself (`update_thread` with `archived: true`) once its last push has every check green on the commit, including the `Fly.io` deploy. Small means a fix, a tweak, or a docs or config change: a commit or two that nobody needs to come back to.

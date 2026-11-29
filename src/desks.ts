@@ -1,6 +1,6 @@
 import { Effect, Semaphore } from "effect";
 import { AppConfig } from "./config.ts";
-import { type Desk, Interns, personaOf } from "./db.ts";
+import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
 import { Office } from "./office.ts";
 import { badge } from "./persona.ts";
 import { Slack } from "./slack.ts";
@@ -18,6 +18,19 @@ export const makeDesks = Effect.gen(function* () {
 	const refreshing = new Set<string>();
 	const refreshLock = yield* Semaphore.make(1);
 
+	/** Tells a retired intern's thread that their desk `what` (went to someone, or out of order) and their demos are gone. */
+	const tellEvicted = (intern: Intern, desk: string, what: string) =>
+		Effect.gen(function* () {
+			const url = yield* office.url(desk);
+			yield* slack
+				.post(
+					intern.channel,
+					intern.threadTs,
+					`:package: ${intern.name}'s desk just ${what}, so anything ${intern.name} left running there${url ? ` (like ${url})` : ""} is offline now. Rehire ${intern.name} in this thread and they'll set it back up.`,
+				)
+				.pipe(Effect.ignore);
+		});
+
 	/**
 	 * Takes a desk for intern `number`: an empty one, or else the one whose occupant was fired longest ago, who retires
 	 * and loses their files. Never someone who is working. Waits while every desk is busy or still being set up, and
@@ -34,7 +47,7 @@ export const makeDesks = Effect.gen(function* () {
 					const at = (d: Desk) => (d.occupant === null ? undefined : people.get(d.occupant));
 					// A team shares one desk: it stays busy while anyone at it is still working.
 					const busy = new Set(everyone.filter((i) => i.status === "working").map((i) => i.sprite));
-					const free = desks.filter((d) => !busy.has(d.name) && !refreshing.has(d.name));
+					const free = desks.filter((d) => !busy.has(d.name) && !refreshing.has(d.name) && d.outOfOrder === null);
 					const pick =
 						free.find((d) => at(d) === undefined) ??
 						free.toSorted((x, y) => (at(x)?.firedAt ?? 0) - (at(y)?.firedAt ?? 0))[0];
@@ -51,17 +64,8 @@ export const makeDesks = Effect.gen(function* () {
 			);
 			if (claimed) {
 				// The evicted intern's demos lived on that desk; tell their thread before the desk is wiped.
-				if (claimed.evicted) {
-					const { name, channel, threadTs } = claimed.evicted;
-					const url = yield* office.url(claimed.desk.name);
-					yield* slack
-						.post(
-							channel,
-							threadTs,
-							`:package: ${name}'s desk just went to Intern #${number.toLocaleString("en-US")}, so anything ${name} left running there${url ? ` (like ${url})` : ""} is offline now. Rehire ${name} in this thread and they'll set it back up.`,
-						)
-						.pipe(Effect.ignore);
-				}
+				if (claimed.evicted)
+					yield* tellEvicted(claimed.evicted, claimed.desk.name, `went to Intern #${number.toLocaleString("en-US")}`);
 				return claimed.desk;
 			}
 			if (!waited) yield* onWait;
@@ -80,11 +84,15 @@ export const makeDesks = Effect.gen(function* () {
 			if (yield* office.goldenIsCurrent(desk.name, desk.golden)) return;
 			yield* refreshLock.withPermits(1)(
 				Effect.gen(function* () {
-					/** The desk as it is when it frees up, taken out of service; undefined while someone works there. */
+					/**
+					 * The desk as it is when it frees up, taken out of service; undefined while someone works there. An
+					 * out-of-order desk is left alone: going back in service refreshes it.
+					 */
 					const takeOut = deskLock.withPermits(1)(
 						Effect.gen(function* () {
 							const now = (yield* interns.desks).find((d) => d.name === desk.name) ?? desk;
 							const everyone = yield* interns.all;
+							if (now.outOfOrder !== null) return "out of order" as const;
 							if (everyone.some((i) => i.status === "working" && i.sprite === now.name)) return undefined;
 							const occupant = everyone.find((i) => i.number === now.occupant && i.status === "fired");
 							if (occupant) yield* interns.update(occupant.number, { status: "retired" });
@@ -98,6 +106,7 @@ export const makeDesks = Effect.gen(function* () {
 						yield* Effect.sleep("30 seconds");
 						now = yield* takeOut;
 					}
+					if (now === "out of order") return;
 					yield* Effect.logInfo(`${desk.name} has an older setup; running provision.sh on it again`);
 					const golden = yield* office.refreshDesk(now.name, now.golden);
 					yield* interns.saveDesk({ name: desk.name, golden, occupant: null });
@@ -115,7 +124,8 @@ export const makeDesks = Effect.gen(function* () {
 		(name) =>
 			Effect.gen(function* () {
 				const existing = (yield* interns.desks).find((d) => d.name === name);
-				if (existing) return yield* refresh(existing);
+				// An out-of-order desk is refreshed when it goes back into service.
+				if (existing) return existing.outOfOrder === null ? yield* refresh(existing) : undefined;
 				while (true) {
 					yield* Effect.logInfo(`setting up ${name}`);
 					const golden = yield* office.setUpDesk(name).pipe(
@@ -146,5 +156,98 @@ export const makeDesks = Effect.gen(function* () {
 		{ concurrency: "unbounded", discard: true },
 	);
 
-	return { claimDesk, furnish };
+	const findDesk = (name: string) =>
+		Effect.gen(function* () {
+			const desk = (yield* interns.desks).find((d) => d.name === name);
+			if (!desk) return yield* Effect.fail(`There is no desk named ${name}. The desks are ${deskNames.join(", ")}.`);
+			return desk;
+		});
+	const since = (at: number | null) => (at === null ? "" : ` since ${new Date(at).toISOString()}`);
+
+	/** Every desk and what is happening at it, one line each. */
+	const report = Effect.gen(function* () {
+		const everyone = yield* interns.all;
+		const who = (i: Intern) => badge(personaOf(i));
+		return (yield* interns.desks)
+			.map((d) => {
+				const working = everyone.filter((i) => i.status === "working" && i.sprite === d.name);
+				const fired = everyone.find((i) => i.number === d.occupant && i.status === "fired");
+				const state =
+					d.outOfOrder !== null
+						? `out of order${since(d.outOfOrderSince)}: ${d.outOfOrder}`
+						: refreshing.has(d.name)
+							? "being set up again with the current provision.sh"
+							: working.length > 0
+								? `busy: ${working.map(who).join(", ")} working`
+								: fired
+									? `free; ${who(fired)} was fired and their files are still on it until the next hire`
+									: "free";
+				return `${d.name}: ${state}`;
+			})
+			.join("\n");
+	});
+
+	/**
+	 * Takes a free desk out of order so no hire or rehire lands on it, such as while Amp tests on it. The fired intern
+	 * whose files are on it retires, as when their desk goes to a new hire. Fails while anyone works there.
+	 */
+	const outOfOrder = (name: string, note: string) =>
+		deskLock
+			.withPermits(1)(
+				Effect.gen(function* () {
+					const desk = yield* findDesk(name);
+					if (desk.outOfOrder !== null)
+						return yield* Effect.fail(
+							`${name} is already out of order${since(desk.outOfOrderSince)}: ${desk.outOfOrder}. Take another desk, or put it back in service first if that work is over.`,
+						);
+					if (refreshing.has(name))
+						return yield* Effect.fail(
+							`${name} is being set up again; try again in a few minutes or take another desk.`,
+						);
+					const everyone = yield* interns.all;
+					const working = everyone.filter((i) => i.status === "working" && i.sprite === name);
+					if (working.length > 0)
+						return yield* Effect.fail(
+							`${working.map((i) => badge(personaOf(i))).join(", ")} is working at ${name}. Take another desk, or wait until the shift ends.`,
+						);
+					// A hire claims the desk before the intern starts working there; until then only `occupant` shows it.
+					const occupant = everyone.find((i) => i.number === desk.occupant);
+					if (desk.occupant !== null && occupant?.status !== "fired" && occupant?.status !== "retired")
+						return yield* Effect.fail(
+							`${name} is being set up for Intern #${desk.occupant.toLocaleString("en-US")}. Take another desk, or wait until that shift ends.`,
+						);
+					const fired = occupant?.status === "fired" ? occupant : undefined;
+					if (fired) yield* interns.update(fired.number, { status: "retired" });
+					yield* interns.saveDesk({ ...desk, occupant: null });
+					yield* interns.setOutOfOrder(name, note);
+					yield* Effect.logInfo(`${name} is out of order: ${note}`);
+					return fired;
+				}),
+			)
+			.pipe(
+				Effect.tap((fired) => (fired ? tellEvicted(fired, name, "went out of order") : Effect.void)),
+				Effect.map(
+					(fired) =>
+						`${name} is out of order; HR assigns nobody to it until it goes back in service.${fired ? ` ${badge(personaOf(fired))}'s files were on it; they retired, so a rehire gets another desk.` : ""}`,
+				),
+			);
+
+	/** Puts an out-of-order desk back in service. The next hire there wipes it back to its golden checkpoint first. */
+	const backInService = (name: string) =>
+		Effect.gen(function* () {
+			const desk = yield* deskLock.withPermits(1)(
+				Effect.gen(function* () {
+					const desk = yield* findDesk(name);
+					if (desk.outOfOrder === null) return yield* Effect.fail(`${name} isn't out of order.`);
+					yield* interns.setOutOfOrder(name, null);
+					return desk;
+				}),
+			);
+			yield* Effect.logInfo(`${name} is back in service`);
+			// Skipped while it was out of order.
+			yield* refresh(desk).pipe(Effect.forkDetach());
+			return `${name} is back in service. The next intern there gets it wiped back to its golden checkpoint first.`;
+		});
+
+	return { claimDesk, furnish, report, outOfOrder, backInService };
 });

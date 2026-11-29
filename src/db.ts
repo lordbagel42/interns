@@ -51,6 +51,9 @@ export const Desk = Schema.Struct({
 	golden: Schema.String,
 	/** The intern at this desk now, or the fired one whose files are still on it. */
 	occupant: Schema.NullOr(Schema.Int),
+	/** Why the desk is out of order, such as an Amp thread testing on it; HR assigns nobody to it meanwhile. */
+	outOfOrder: Schema.NullOr(Schema.String),
+	outOfOrderSince: Schema.NullOr(Schema.Number),
 });
 export type Desk = typeof Desk.Type;
 const decodeDesks = Schema.decodeUnknownEffect(Schema.Array(Desk));
@@ -73,7 +76,9 @@ export class Interns extends Context.Service<
 		/** Fired interns still on a Sprite of their own from before desks existed. */
 		readonly legacyFired: Effect.Effect<ReadonlyArray<Intern>>;
 		readonly desks: Effect.Effect<ReadonlyArray<Desk>>;
-		saveDesk(desk: Desk): Effect.Effect<void>;
+		saveDesk(desk: Pick<Desk, "name" | "golden" | "occupant">): Effect.Effect<void>;
+		/** Takes a desk out of order with a note, or back into service with null. */
+		setOutOfOrder(name: string, note: string | null): Effect.Effect<void>;
 		readonly all: Effect.Effect<ReadonlyArray<Intern>>;
 		update(number: number, patch: Partial<Intern>): Effect.Effect<void>;
 		/** Marks an event ID as seen; false if it was already. Slack retries deliveries. */
@@ -118,8 +123,13 @@ export class Interns extends Context.Service<
 					sql`SELECT * FROM interns WHERE status = 'fired' AND sprite NOT LIKE 'intern-desk-%' ORDER BY firedAt ASC`,
 				),
 				desks: sql`SELECT * FROM desks ORDER BY name`.pipe(Effect.flatMap(decodeDesks), Effect.orDie),
-				saveDesk: (desk) =>
-					sql`INSERT INTO desks ${sql.insert(desk)} ON CONFLICT (name) DO UPDATE SET golden = excluded.golden, occupant = excluded.occupant`.pipe(
+				saveDesk: ({ name, golden, occupant }) =>
+					sql`INSERT INTO desks ${sql.insert({ name, golden, occupant })} ON CONFLICT (name) DO UPDATE SET golden = excluded.golden, occupant = excluded.occupant`.pipe(
+						Effect.asVoid,
+						Effect.orDie,
+					),
+				setOutOfOrder: (name, note) =>
+					sql`UPDATE desks SET outOfOrder = ${note}, outOfOrderSince = ${note === null ? null : Date.now()} WHERE name = ${name}`.pipe(
 						Effect.asVoid,
 						Effect.orDie,
 					),
@@ -213,6 +223,11 @@ const Migrations = SqliteMigrator.layer({
 			const sql = yield* SqlClient.SqlClient;
 			// A hire a restart cut off before its intern was on record; the next front desk replays it.
 			yield* sql`CREATE TABLE pending_hires (key TEXT PRIMARY KEY, event TEXT NOT NULL, at INTEGER NOT NULL)`;
+		}),
+		"0009_out_of_order": Effect.gen(function* () {
+			const sql = yield* SqlClient.SqlClient;
+			yield* sql`ALTER TABLE desks ADD COLUMN outOfOrder TEXT`;
+			yield* sql`ALTER TABLE desks ADD COLUMN outOfOrderSince INTEGER`;
 		}),
 	}),
 });

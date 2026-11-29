@@ -55,6 +55,8 @@ export class AppConfig extends Context.Service<
 		readonly mailUrl: string;
 		/** Slack user IDs, besides raygen, that Intern HR's back office takes orders from: logs, settings, any HR message. */
 		readonly hrAdmins: ReadonlyArray<string>;
+		/** Bearer token for the /mcp endpoint, where Amp takes desks out of order; the endpoint is off without it. */
+		readonly mcpToken: Option.Option<Redacted.Redacted>;
 		/** Honcho, where HR remembers people and past internships; memory is off without a key. */
 		readonly honcho: Option.Option<{
 			readonly key: Redacted.Redacted;
@@ -107,6 +109,7 @@ export const AppConfigLive = Layer.effect(
 			),
 			claudeToken: yield* Config.option(Config.Redacted("CLAUDE_CODE_OAUTH_TOKEN")),
 			mailSecret: yield* Config.option(Config.Redacted("MAIL_SECRET")),
+			mcpToken: yield* Config.option(Config.Redacted("MCP_TOKEN")),
 			mailUrl: yield* Config.String("MAIL_URL").pipe(Config.withDefault("https://intern-mail.raygen.dev")),
 			honcho: Option.map(yield* Config.option(Config.Redacted("HONCHO_API_KEY")), (key) => ({
 				key,

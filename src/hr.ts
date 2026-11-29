@@ -64,6 +64,8 @@ export class Hr extends Context.Service<
 		clockedIn(number: number): number | undefined;
 		/** The intern's team board for the web page; empty when they work alone or the board can't be read. */
 		board(intern: Intern): Effect.Effect<BoardView>;
+		/** Lists desks and takes them out of order and back, for Amp's MCP tools. */
+		readonly desks: Pick<Effect.Success<typeof makeDesks>, "report" | "outOfOrder" | "backInService">;
 	}
 >()("interns/Hr") {
 	static readonly layer = Layer.effect(
@@ -117,7 +119,8 @@ export class Hr extends Context.Service<
 					),
 				);
 
-			const { claimDesk, furnish } = yield* makeDesks;
+			const desks = yield* makeDesks;
+			const { claimDesk, furnish } = desks;
 			const { board, teamwork, roster } = yield* makeTeams;
 			const { elsewhere, remember, unsend, postElsewhere } = yield* makeElsewhere;
 			const { report, exitInterview } = yield* makeReporter(watchUrl, stints);
@@ -806,6 +809,7 @@ export class Hr extends Context.Service<
 				}),
 				clockedIn: (number) => stints.get(number),
 				board,
+				desks,
 			});
 		}),
 	);
