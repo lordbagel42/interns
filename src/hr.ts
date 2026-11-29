@@ -1351,7 +1351,18 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 				yield* Effect.logInfo(
 					`triaged ${event.channel}:${event.ts} in ${((Date.now() - seen) / 1000).toFixed(1)}s: ${triage.for_intern}`,
 				);
-				if (!triage.for_intern && !direct) return yield* release;
+				// Mentioning HR is not a task by itself: "@Intern HR" alone or "@Intern HR thanks" hires nobody.
+				if (!triage.for_intern && !newRequest) {
+					if (direct && !text.replace(/<@[A-Z0-9]+>/g, "").trim())
+						yield* slack
+							.post(
+								event.channel,
+								threadTs,
+								"What should the intern do? Mention me with the task, like `@Intern HR fix the failing CI`.",
+							)
+							.pipe(Effect.ignore);
+					return yield* release;
+				}
 				if (!canHire(user, hireUsers)) {
 					yield* Effect.logInfo(`refused a hire by ${user}: not on HIRE_USERS`);
 					return yield* release;
