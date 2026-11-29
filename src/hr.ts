@@ -516,6 +516,31 @@ export class Hr extends Context.Service<
 				);
 
 			/** Posts the result, the firing, the last words, and freezes the Sprite. */
+			/** A teammate: on a team, and not its coordinator. Their comings and goings share one roster message. */
+			const isTeammate = (i: { readonly number: number; readonly team: number | null }) =>
+				i.team !== null && i.team !== i.number;
+			/**
+			 * One Slack message per team listing its teammates, edited as they join and leave, instead of a badge, hello,
+			 * result, pink slip and last words from each. Lost on restart; a new message starts then.
+			 */
+			const rosters = new Map<number, { ts: string; lines: Map<number, string> }>();
+			const rosterLock = yield* Semaphore.make(1);
+			const roster = (mate: Intern, line: string) =>
+				rosterLock
+					.withPermits(1)(
+						Effect.gen(function* () {
+							const team = mate.team as number;
+							const r = rosters.get(team) ?? { ts: "", lines: new Map<number, string>() };
+							rosters.set(team, r);
+							r.lines.set(mate.number, line);
+							const gone = [...r.lines.values()].filter((l) => l.startsWith(":no_entry:")).length;
+							const text = `*Team roster:* ${r.lines.size} teammate${r.lines.size === 1 ? "" : "s"}, ${r.lines.size - gone} still working\n${[...r.lines.values()].join("\n")}`;
+							if (r.ts) yield* slack.update(mate.channel, r.ts, text);
+							else r.ts = yield* slack.post(mate.channel, mate.threadTs, text).pipe(Effect.orElseSucceed(() => ""));
+						}),
+					)
+					.pipe(Effect.ignore);
+
 			const fire = Effect.fn("Hr.fire")(function* (
 				intern: Intern,
 				stintStart: number,
@@ -542,13 +567,21 @@ export class Hr extends Context.Service<
 				const lastWords = work?.lastWords ?? fallbackLastWords(mood);
 				// An empty result, or one the intern already said word for word (a `say`, or its last answer on a shift with
 				// no hand-in), is already answered in the thread.
-				if (!resultPosted && result.trim() && !relayedText.has(result)) {
+				if (isTeammate(intern)) {
+					// The coordinator gets the result and posts the team's deliverable; the thread gets one roster line.
+					const coordinator = Option.getOrUndefined(yield* interns.byNumber(intern.team as number));
+					if (coordinator?.status === "working" && result.trim())
+						yield* office.steer(coordinator.conversationId, `[Team] ${p.name} handed in: ${result.slice(0, 2000)}`);
+					yield* roster(intern, `:no_entry: ${badge(p)} is done. _${lastWords}_`);
+				} else if (!resultPosted && result.trim() && !relayedText.has(result)) {
 					yield* slack.post(intern.channel, intern.threadTs, result, p).pipe(Effect.ignore);
 					yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, result);
 				}
-				const pinkSlip = layoff ? `:no_entry: *${badge(p)} has been let go ${letGoBecause}.*` : firing(p, mood);
-				yield* slack.post(intern.channel, intern.threadTs, pinkSlip).pipe(Effect.ignore);
-				yield* slack.post(intern.channel, intern.threadTs, `_${lastWords}_`, p).pipe(Effect.ignore);
+				if (!isTeammate(intern)) {
+					const pinkSlip = layoff ? `:no_entry: *${badge(p)} has been let go ${letGoBecause}.*` : firing(p, mood);
+					yield* slack.post(intern.channel, intern.threadTs, pinkSlip).pipe(Effect.ignore);
+					yield* slack.post(intern.channel, intern.threadTs, `_${lastWords}_`, p).pipe(Effect.ignore);
+				}
 				// Teammates may still be working at the same desk; only the last one out lets it sleep.
 				const stillThere = (yield* interns.working).some(
 					(i) => i.sprite === intern.sprite && i.number !== intern.number,
@@ -638,8 +671,10 @@ export class Hr extends Context.Service<
 				// Each run gets its own plan block, posted where the conversation is, showing that run's steps.
 				// A rejoin after a restart (no input) gets a block only once the intern runs something, like a follow-up: an
 				// intern who was only sticking around doesn't need a "Worked for 0s" in the thread.
-				let board = input === undefined ? "" : yield* newBoard;
-				let boardSince = input === undefined ? start : 0;
+				// Teammates show up only on their team's roster; the coordinator's plan block speaks for the team.
+				const quiet = isTeammate(intern);
+				let board = input === undefined || quiet ? "" : yield* newBoard;
+				let boardSince = input === undefined && !quiet ? start : 0;
 				// Everything the intern said in the thread this shift, by `say` or as plain text, so its result isn't posted twice.
 				const relayedText = new Set<string>();
 				const post = (text: string) =>
@@ -667,7 +702,7 @@ export class Hr extends Context.Service<
 								steps.filter((s) => s.kind === "text" && !relayed.has(s.id)),
 								(s) => {
 									relayed.add(s.id);
-									if (s.kind !== "text") return Effect.void;
+									if (s.kind !== "text" || quiet) return Effect.void;
 									return post(s.text);
 								},
 								{ discard: true },
@@ -994,6 +1029,10 @@ export class Hr extends Context.Service<
 					team: at.team,
 				};
 				yield* interns.insert(intern);
+				if (isTeammate(intern)) {
+					yield* Effect.logInfo(`hired ${badge(persona)} in ${at.sprite} (team #${at.team})`);
+					return intern;
+				}
 				const { printAt } = at;
 				yield* slack
 					.card(
@@ -1096,6 +1135,10 @@ export class Hr extends Context.Service<
 						team: coordinator.number,
 						supervisor: `${coordinator.name} (coordinator)`,
 					});
+					yield* roster(
+						mate,
+						`:${mate.emoji}: ${badge(personaOf(mate))} <${watchUrl(mate)}|is working>: ${job.split("\n")[0]?.slice(0, 100)}`,
+					);
 					const everyone = [...crew, mate].map(personaOf);
 					const input = `${coordinator.name} (Intern #${coordinator.number}), the coordinator of this task, hired you to help with it.
 
