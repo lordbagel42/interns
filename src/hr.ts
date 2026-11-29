@@ -699,7 +699,12 @@ export class Hr extends Context.Service<
 						),
 						Effect.tap((steps) =>
 							Effect.forEach(
-								steps.filter((s) => s.kind === "text" && !relayed.has(s.id)),
+								// Text answering a teammate ("[Team] ...", like "Noted.") is team talk, not for the thread.
+								steps.filter((s, i) => {
+									if (s.kind !== "text" || relayed.has(s.id)) return false;
+									const cue = steps.slice(0, i).findLast((t) => t.kind === "input");
+									return !(cue?.kind === "input" && cue.text.startsWith("[Team]"));
+								}),
 								(s) => {
 									relayed.add(s.id);
 									if (s.kind !== "text" || quiet) return Effect.void;
