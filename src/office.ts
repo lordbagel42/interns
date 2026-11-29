@@ -18,8 +18,8 @@ import { SpritesClient } from "@fly/sprites";
 import { createSpritesExtension, SpritesEnvPool } from "@flydotio/pi-durable-sprites";
 import { systemPrompt } from "@openuidev/channels/slack";
 import { Context, Effect, Layer, Redacted, Schema } from "effect";
-import { searchEmoji } from "./emoji.ts";
 import { AppConfig } from "./config.ts";
+import { searchEmoji } from "./emoji.ts";
 import { Llm, PROVIDER } from "./llm.ts";
 import type { Mood } from "./persona.ts";
 import { describeStep, type Step, statsOf, toSteps } from "./timeline.ts";
@@ -201,10 +201,13 @@ export class Office extends Context.Service<
 				description:
 					"Find a Hack Club Slack emoji with semoji. Every emoji you post must come from this tool. It searches by name, feeling or meaning and returns up to five names as :name:, best first.",
 				parameters: obj({
-					query: str({ description: "What the emoji shows or means, in plain words, like: this is fine, tiny cat, salute." }),
+					query: str({
+						description: "What the emoji shows or means, in plain words, like: this is fine, tiny cat, salute.",
+					}),
 					mode: opt(
 						oneOf(["hybrid", "keyword", "semantic"], {
-							description: "hybrid (default) mixes name, keyword and meaning. keyword is the fastest. semantic uses meaning only.",
+							description:
+								"hybrid (default) mixes name, keyword and meaning. keyword is the fastest. semantic uses meaning only.",
 						}),
 					),
 				}),
@@ -213,7 +216,10 @@ export class Office extends Context.Service<
 					if (names.length === 0)
 						return {
 							output: [
-								{ type: "text" as const, text: `semoji found no emoji for "${args.query}". Try other words, or mode keyword.` },
+								{
+									type: "text" as const,
+									text: `semoji found no emoji for "${args.query}". Try other words, or mode keyword.`,
+								},
 							],
 						};
 					return { output: [{ type: "text" as const, text: names.map((name) => `:${name}:`).join(" ") }] };

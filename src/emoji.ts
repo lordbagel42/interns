@@ -57,7 +57,11 @@ export const findEmoji = async (
 /** Ranked emoji names for a query, best first. An empty array means no match or no service. */
 export const searchEmoji = async (
 	query: string,
-	opts: { readonly mode?: "hybrid" | "keyword" | "semantic"; readonly limit?: number; readonly timeoutMs?: number } = {},
+	opts: {
+		readonly mode?: "hybrid" | "keyword" | "semantic";
+		readonly limit?: number;
+		readonly timeoutMs?: number;
+	} = {},
 ): Promise<readonly string[]> => {
 	const url = new URL("https://emojis.raygen.dev/v1/search");
 	url.searchParams.set("q", query);

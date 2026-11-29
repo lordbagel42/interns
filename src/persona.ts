@@ -179,10 +179,10 @@ export const newPersona = (number: number, name: string, emoji?: string): Person
 	school: pick(SCHOOLS),
 });
 
-/** Model-invented persona fields, made safe: a short name usable in a Sprite name and an emoji Slack knows. The name comes from `freshName`, which checks the registry. */
 /** A Slack emoji name without colons. Custom names use lowercase letters, digits, `_`, `-` and `+`. */
 export const isEmojiName = (raw: string): boolean => /^[a-z0-9][a-z0-9_+-]{0,99}$/.test(raw.replaceAll(":", ""));
 
+/** Model-invented persona fields, made safe: a short name usable in a Sprite name and an emoji Slack knows. The name comes from `freshName`, which checks the registry. */
 export const inventedPersona = (
 	number: number,
 	invented: { name: string; emoji: string; quirk: string; school: string },
