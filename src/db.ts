@@ -69,6 +69,8 @@ export class Interns extends Context.Service<
 		readonly desks: Effect.Effect<ReadonlyArray<Desk>>;
 		saveDesk(desk: Desk): Effect.Effect<void>;
 		readonly all: Effect.Effect<ReadonlyArray<Intern>>;
+		/** Every name HR has given out, lowercased. A name stays on this list after the intern is fired. */
+		readonly namesTaken: Effect.Effect<ReadonlySet<string>>;
 		update(number: number, patch: Partial<Intern>): Effect.Effect<void>;
 		/** Marks an event ID as seen; false if it was already. Slack retries deliveries. */
 		claimEvent(eventId: string): Effect.Effect<boolean>;
@@ -109,6 +111,10 @@ export class Interns extends Context.Service<
 						Effect.orDie,
 					),
 				all: rows(sql`SELECT * FROM interns ORDER BY hiredAt DESC`),
+				namesTaken: sql<{ n: string }>`SELECT DISTINCT lower(name) AS n FROM interns`.pipe(
+					Effect.map((found) => new Set(found.map((row) => row.n))),
+					Effect.orDie,
+				),
 				update: (number, patch) =>
 					sql`UPDATE interns SET ${sql.update(patch)} WHERE number = ${number}`.pipe(Effect.asVoid, Effect.orDie),
 				claimEvent: (eventId) =>

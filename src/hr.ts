@@ -24,6 +24,7 @@ import {
 	EMOJI,
 	fallbackLastWords,
 	firing,
+	freshName,
 	hello,
 	inventedPersona,
 	type Mood,
@@ -173,6 +174,8 @@ export class Hr extends Context.Service<
 			const onShift = yield* Ref.make(0);
 			// Numbers are handed out when hiring starts, so two hires in flight never share one.
 			const lastNumber = yield* Ref.make((yield* interns.nextNumber) - 1);
+			/** Every name HR has used, lowercased. A name never comes back, so two hires in flight never share one. */
+			const usedNames = yield* Ref.make<ReadonlySet<string>>(yield* interns.namesTaken);
 			/** When each working intern's current stint began. */
 			const stints = new Map<number, number>();
 			/** Working interns someone let go early, with why for the pink slip; their shift ends without blame. */
@@ -704,6 +707,14 @@ export class Hr extends Context.Service<
 				);
 			});
 
+			/** Gives a new intern a name that no intern before had, and keeps it for good. */
+			const claimName = (candidate: Persona) =>
+				Ref.modify(usedNames, (used) => {
+					const name = freshName(candidate.name, used, candidate.number);
+					const next = new Set(used).add(name.toLowerCase());
+					return [{ ...candidate, name }, next] as const;
+				});
+
 			const hire = Effect.fn("Hr.hire")(function* (
 				event: MessageEvent,
 				threadTs: string,
@@ -723,6 +734,7 @@ export class Hr extends Context.Service<
 					.pipe(
 						Effect.map((invented) => inventedPersona(number, invented)),
 						Effect.orElseSucceed(() => newPersona(number)),
+						Effect.flatMap(claimName),
 					);
 				const desk = yield* claimDesk(
 					number,

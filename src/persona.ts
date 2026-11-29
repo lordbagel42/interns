@@ -36,6 +36,63 @@ const NAMES = [
 	"Ainsley",
 ];
 
+/**
+ * The pieces a made-up name comes from: one start, one vowel group and one ending. Together they give thousands of
+ * names in the style of NAMES, so a busy office never runs out.
+ */
+const NAME_STARTS = [
+	"b",
+	"br",
+	"c",
+	"ch",
+	"d",
+	"f",
+	"g",
+	"h",
+	"j",
+	"k",
+	"l",
+	"m",
+	"n",
+	"p",
+	"r",
+	"s",
+	"sh",
+	"t",
+	"tr",
+	"v",
+	"w",
+];
+const NAME_VOWELS = ["a", "e", "i", "o", "u", "ay", "ee", "ie", "y"];
+/** Each ending starts with a consonant, so the name never gets a gap of vowels ("Reeer"). */
+const NAME_ENDS = [
+	"den",
+	"lee",
+	"son",
+	"lyn",
+	"don",
+	"ton",
+	"ley",
+	"rick",
+	"well",
+	"ford",
+	"mer",
+	"nis",
+	"dell",
+	"bel",
+	"ven",
+	"dric",
+	"sey",
+	"trick",
+	"son",
+	"dith",
+];
+
+const madeUpName = () => {
+	const name = pick(NAME_STARTS) + pick(NAME_VOWELS) + pick(NAME_ENDS);
+	return name.charAt(0).toUpperCase() + name.slice(1);
+};
+
 export const EMOJI = [
 	"tada",
 	"nerd_face",
@@ -75,6 +132,28 @@ export const SCHOOLS = [
 ];
 
 const pick = <T>(xs: readonly T[]): T => xs[Math.floor(Math.random() * xs.length)] as T;
+
+/**
+ * A name no intern has had before. `used` holds every name HR has ever given out, lowercased, and a name stays on that
+ * list forever, so a fired intern's name never goes to someone new.
+ *
+ * The first choice is `preferred`, the name the model invented. If it is taken, HR makes up a new name, then falls back
+ * to the plain list, then adds the intern number, which is never given out twice.
+ */
+export const freshName = (preferred: string, used: ReadonlySet<string>, number: number): string => {
+	const free = (name: string) => name !== "" && !used.has(name.toLowerCase());
+	if (free(preferred)) return preferred;
+	for (let attempt = 0; attempt < 200; attempt++) {
+		const madeUp = madeUpName();
+		if (free(madeUp)) return madeUp;
+	}
+	const spare = NAMES.filter(free);
+	if (spare.length > 0) return pick(spare);
+	// Every name above is gone. The intern number is unique, so a name built on it is unique too.
+	let suffix = number;
+	while (!free(`${pick(NAMES)}${suffix}`)) suffix++;
+	return `${pick(NAMES)}${suffix}`;
+};
 
 export const newPersona = (number: number): Persona => ({
 	name: pick(NAMES),
