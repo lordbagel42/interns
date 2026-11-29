@@ -551,18 +551,24 @@ export class Hr extends Context.Service<
 						true,
 					);
 					const work = yield* Ref.get(handedIn);
-					// Only after a fresh hand-in on a rehire; a restart rejoin (no input) just finishes up.
-					if (intern.rehires === 0 || next === undefined || !work || laidOff.has(intern.number)) break;
-					const followUp = next !== input;
+					if (intern.rehires === 0 || !work || laidOff.has(intern.number)) break;
+					// A restart rejoin of an intern who handed in before it was lingering then: it picks the linger back up
+					// without posting their result or the notice again.
+					const lingeredBefore =
+						next === undefined &&
+						((yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []))).findLast(
+							(s) => s.kind === "tool" && s.name === "hand_in",
+						)?.at ?? start) < start;
+					const followUp = next !== undefined && next !== input;
 					// A follow-up answered in the thread already; its hand-in is just a summary of that.
-					if (!followUp || lastSpoke < runStart) {
+					if (!lingeredBefore && (!followUp || lastSpoke < runStart)) {
 						yield* slack.post(intern.channel, intern.threadTs, work.result, p).pipe(Effect.ignore);
 						yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, work.result);
 					}
 					resultPosted = true;
 					const mailbox = yield* Queue.unbounded<string>();
 					lingering.set(intern.number, mailbox);
-					if (!followUp)
+					if (!followUp && !lingeredBefore)
 						yield* slack
 							.post(
 								intern.channel,
