@@ -2,8 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { board as openBoard } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import {
-	type Cause,
+	Cause,
 	Context,
+	Deferred,
 	Effect,
 	Fiber,
 	Layer,
@@ -221,6 +222,14 @@ export class Hr extends Context.Service<
 					if (mailbox) yield* Queue.offer(mailbox, "");
 					yield* Effect.logInfo(`${badge(personaOf(intern))} let go ${because}`);
 				});
+			/** Threads (channel:ts) whose message HR is screening or whose intern is still onboarding; later messages there wait. */
+			const pendingHires = new Map<string, Deferred.Deferred<void>>();
+			const onboarded = (key: string) =>
+				Effect.suspend(() => {
+					const gate = pendingHires.get(key);
+					pendingHires.delete(key);
+					return gate ? Deferred.succeed(gate, undefined) : Effect.void;
+				});
 			/** Open waitlist messages, by the one-time code in their buttons. */
 			const waiting = new Map<string, { userId: string; channel: string; ts: string }>();
 			const withSeat = <A, E, R>(work: Effect.Effect<A, E, R>) =>
@@ -402,10 +411,14 @@ export class Hr extends Context.Service<
 						),
 					);
 
-			/** Tells the thread a hire or rehire fell through, without Fly's or anyone's raw error text. */
-			const onboardingFailed = (channel: string, threadTs: string) =>
+			/**
+			 * Tells the thread a hire or rehire fell through, without Fly's or anyone's raw error text. A restart (an
+			 * interrupt) is not a failure once the intern is on the clock: the next front desk puts them back to work.
+			 */
+			const onboardingFailed = (channel: string, threadTs: string, stillOnboarding: () => boolean = () => false) =>
 				Effect.tapCause((cause: Cause.Cause<unknown>) =>
 					Effect.gen(function* () {
+						if (Cause.hasInterruptsOnly(cause) && !stillOnboarding()) return;
 						yield* Effect.logError("onboarding failed", cause);
 						yield* slack
 							.post(channel, threadTs, "HR lost the paperwork and couldn't onboard an intern. Try again in a minute.")
@@ -894,6 +907,7 @@ export class Hr extends Context.Service<
 					yield* Effect.logInfo(`hired ${badge(persona)} in ${sprite}${size > 1 ? ` (team of ${size})` : ""}`);
 					yield* slack.post(event.channel, threadTs, hello(persona), persona).pipe(Effect.ignore);
 				}
+				yield* onboarded(`${event.channel}:${threadTs}`);
 				yield* memory.remember(
 					event.channel,
 					threadTs,
@@ -989,7 +1003,9 @@ export class Hr extends Context.Service<
 				yield* shift({ ...intern, rehires: former.rehires + 1 }, `${input}${remembered}`);
 			});
 
-			const route = Effect.fn("Hr.route")(function* (event: MessageEvent) {
+			const route: (event: MessageEvent) => Effect.Effect<void, unknown> = Effect.fn("Hr.route")(function* (
+				event: MessageEvent,
+			) {
 				const text = event.text ?? "";
 				const user = event.user as string;
 				const threadTs = event.thread_ts ?? event.ts;
@@ -1148,6 +1164,17 @@ export class Hr extends Context.Service<
 					yield* Effect.logWarning(`ignored an event Slack could not confirm (${event.channel} ${event.ts})`);
 					return;
 				}
+				// A nudge ("hey intern ^^") while the thread's first request is still being screened or onboarded must not
+				// hire a second intern: wait for that, then route it again, usually as a reply to the new intern.
+				const key = `${event.channel}:${threadTs}`;
+				const pending = pendingHires.get(key);
+				if (pending && !newRequest) {
+					yield* Deferred.await(pending);
+					return yield* route(event);
+				}
+				const gate = yield* Deferred.make<void>();
+				if (!pendingHires.has(key)) pendingHires.set(key, gate);
+				const release = pendingHires.get(key) === gate ? onboarded(key) : Effect.void;
 				const lines = yield* slack.context(event.channel, event.thread_ts, 15);
 				const triage = yield* llm
 					.json(
@@ -1159,14 +1186,15 @@ export class Hr extends Context.Service<
 				yield* Effect.logInfo(
 					`triaged ${event.channel}:${event.ts} in ${((Date.now() - seen) / 1000).toFixed(1)}s: ${triage.for_intern}`,
 				);
-				if (!triage.for_intern && !direct) return;
+				if (!triage.for_intern && !direct) return yield* release;
 				const requester = yield* slack.userName(user);
 				const task = triage.task || text;
 				const size = Math.min(MAX_TEAM, Math.max(1, Math.round(triage.team ?? 1)));
 				const seated = yield* waitlist(event.channel, threadTs, user);
 				yield* withSeat(Effect.andThen(seated, hire(event, threadTs, requester, task, size))).pipe(
 					Effect.ensuring(seated),
-					onboardingFailed(event.channel, threadTs),
+					onboardingFailed(event.channel, threadTs, () => pendingHires.get(key) === gate),
+					Effect.ensuring(release),
 				);
 			});
 
