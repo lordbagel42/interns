@@ -119,7 +119,8 @@ export class Hr extends Context.Service<
 			const { cast, onboard, onboardingFailed } = yield* makeOnboarding(watchUrl);
 			const { waitlist, letGo } = yield* makeWaitlist({ onShift, lingering, stints, dismiss });
 			const quickReply = yield* makeQuickReply;
-			const { consult } = yield* makeEngineers(watchUrl);
+			const engineers = yield* makeEngineers(watchUrl);
+			const { consult } = engineers;
 			const eyes = yield* makeEyes;
 
 			const fire = yield* makeFiring({ laidOff, roster });
@@ -247,7 +248,7 @@ export class Hr extends Context.Service<
 					recall: (question) => Effect.runPromise(memory.recall(question)),
 					team: teamwork(intern),
 					hireTeammate: hireTeammate(intern),
-					askEngineer: (question, context, big) => inOrder(consult(intern, question, context, big)),
+					askEngineer: (question, context, big) => inOrder(consult(intern, desk, question, context, big)),
 					share: (filename, data, comment) =>
 						inOrder(slack.upload(intern.channel, intern.threadTs, filename, data, comment, p)),
 					handIn: (work) => Effect.runSync(Ref.set(handedIn, work)),
@@ -479,6 +480,11 @@ export class Hr extends Context.Service<
 						if (!(yield* slack.confirm(event))) return;
 						confirmed = true;
 						const who = yield* slack.userName(user);
+						// A reply that names the senior engineer on the job is for them.
+						if (yield* engineers.steer(event.channel, event.thread_ts, who, text)) {
+							yield* slack.react(event.channel, event.ts, "eyes");
+							return;
+						}
 						const lines = yield* slack.context(event.channel, event.thread_ts, 12);
 						const names = crew.map((i) => i.name).join(", ");
 						const { to } = yield* llm

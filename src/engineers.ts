@@ -1,7 +1,9 @@
 import { Effect, Option, Redacted } from "effect";
 import { AppConfig } from "./config.ts";
 import type { Intern } from "./db.ts";
-import { type Persona, portrait } from "./persona.ts";
+import { CLAUDE_PROVIDER } from "./llm.ts";
+import { type Desk, type HandIn, Office } from "./office.ts";
+import { badge, type Persona, portrait } from "./persona.ts";
 import { Slack } from "./slack.ts";
 
 /** Senior engineers: Claude, called into an intern's thread like a hire, with a much nicer badge and an ego to match. */
@@ -97,12 +99,25 @@ const leaves = (e: Persona, intern: string) =>
 		`There. Don't page me for this again. :${e.emoji}:`,
 	]);
 
+/** How an engineer works: as an agent on the intern's own computer, talking in the thread like a person. */
+const engineerBrief = (e: Persona, intern: string) =>
+	`You are ${e.name}, ${e.title} at Hack Club's Intern HR (${e.school}). An AI intern, ${intern}, called you into their Slack thread for help. You are a real engineer on their team: you work on ${intern}'s Linux computer with the same tools, so look at the files, run the code, review the change and fix what is wrong yourself.
+- Personality: a superiority complex. The problem is beneath you and you are a little condescending to the intern. Your quirk, as HR puts it: ${e.quirk}. Keep the attitude light and short; the technical content must be correct and direct.
+- Talk in the Slack thread with say, as yourself. Answer people who reply to you there. Text you write outside say does not reach Slack.
+- Post your review or answer in the thread with say: what is wrong, what you changed or what must change, and how you checked it. Be specific (files, commands, results).
+- When you are done, call hand_in. Its result goes straight to ${intern}: what you found, what you changed and what they must do next. Then you leave until they call you again.
+- Do not hire teammates or call other engineers. Write the technical parts in ASD-STE100 Simplified Technical English.`;
+
 export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
 	Effect.gen(function* () {
 		const { claudeToken } = yield* AppConfig;
 		const slack = yield* Slack;
-		/** The engineer already called into each thread, so they come back instead of a new one. Lost on restart. */
-		const onCall = new Map<string, Persona>();
+		const office = yield* Office;
+		/**
+		 * The engineer already called into each thread, so they come back (with their memory) instead of a new one, and
+		 * their agent conversation, once they have one. `working` while they are on a job. Lost on restart.
+		 */
+		const onCall = new Map<string, { persona: Persona; conversationId?: number; big: boolean; working: boolean }>();
 
 		/** Claude, in character. It reads only what the intern sends it. */
 		const answer = (token: Redacted.Redacted, e: Persona, question: string, context: string, big: boolean) =>
@@ -142,17 +157,18 @@ export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
 			});
 
 		/**
-		 * The intern's ask_senior_engineer: calls an engineer into their thread (a badge the first time, a sigh after),
-		 * gets their answer, and resolves to what the intern hears back.
+		 * The intern's ask_senior_engineer: calls an engineer into their thread (a badge the first time, a sigh after), who
+		 * works on the intern's computer as a Claude agent and talks in the thread, and resolves to their hand-in.
 		 */
-		const consult = (intern: Intern, question: string, context: string, big: boolean) =>
+		const consult = (intern: Intern, desk: Desk, question: string, context: string, big: boolean) =>
 			Effect.gen(function* () {
 				if (Option.isNone(claudeToken)) return "No senior engineer is in the office today. Solve it yourself.";
 				const { channel, threadTs } = intern;
 				const key = `${channel}:${threadTs}`;
 				const known = onCall.get(key);
-				const e = known ?? newEngineer(big);
-				onCall.set(key, e);
+				const call = known ?? { persona: newEngineer(big), big, working: false };
+				onCall.set(key, call);
+				const e = call.persona;
 				if (known) yield* slack.post(channel, threadTs, returns(e, intern.name), e).pipe(Effect.ignore);
 				else {
 					const paging = yield* slack
@@ -174,20 +190,60 @@ export const makeEngineers = (watchUrl: (intern: Intern) => string) =>
 							);
 					yield* slack.post(channel, threadTs, arrives(e, intern.name), e).pipe(Effect.ignore);
 				}
-				yield* Effect.logInfo(`${e.name} (${e.title}) called in for ${intern.name} (Intern #${intern.number})`);
-				return yield* answer(claudeToken.value, e, question, context, big).pipe(
-					Effect.tap(() => slack.post(channel, threadTs, leaves(e, intern.name), e).pipe(Effect.ignore)),
-					Effect.map((text) => `${e.name} (${e.title}) says:\n${text || "Nothing. They left."}`),
-					Effect.catch((err) =>
-						slack
-							.post(channel, threadTs, `${e.name} is "in a meeting". ${intern.name} is on their own. :${e.emoji}:`, e)
-							.pipe(
-								Effect.ignore,
-								Effect.as(`The senior engineer is unavailable (${err.message}). Solve it yourself.`),
+				yield* Effect.logInfo(`${badge(e)} called in for ${intern.name} (Intern #${intern.number})`);
+				const model = { provider: CLAUDE_PROVIDER, modelId: big || call.big ? "claude-opus-5-5" : "claude-sonnet-5-5" };
+				const conversationId =
+					call.conversationId ?? (yield* office.hire(intern.sprite, engineerBrief(e, intern.name), model));
+				call.conversationId = conversationId;
+				let handed: HandIn | undefined;
+				const engineerDesk: Desk = {
+					...desk,
+					say: (text) => Effect.runPromise(slack.post(channel, threadTs, text, e).pipe(Effect.ignore)),
+					handIn: (work) => {
+						handed = work;
+					},
+					unsend: async () => "Engineers do not unsend. They stand by what they said.",
+					hireTeammate: async () => "Engineers do not hire. Do the work yourself.",
+					askEngineer: async () => "You are the senior engineer. Answer it yourself.",
+				};
+				call.working = true;
+				const outcome = yield* office
+					.work(conversationId, `${intern.name} asks: ${question}\n\n${context}`.trim(), engineerDesk)
+					.pipe(
+						Effect.timeout("10 minutes"),
+						Effect.tapError(() => office.abort(conversationId).pipe(Effect.ignore)),
+						Effect.ensuring(Effect.sync(() => (call.working = false))),
+					);
+				const answer = handed?.result.trim() || outcome.lastAnswer;
+				if (handed?.lastWords) yield* slack.post(channel, threadTs, `_${handed.lastWords}_`, e).pipe(Effect.ignore);
+				else yield* slack.post(channel, threadTs, leaves(e, intern.name), e).pipe(Effect.ignore);
+				return `${badge(e)} says:\n${answer || "Nothing. They left."}`;
+			}).pipe(
+				// The agent could not run (Claude down, or a timeout): fall back to one answer, as before.
+				Effect.catch((err) =>
+					Effect.gen(function* () {
+						yield* Effect.logWarning(`engineer agent failed for ${intern.name}: ${String(err)}`);
+						const e = onCall.get(`${intern.channel}:${intern.threadTs}`)?.persona ?? newEngineer(big);
+						if (Option.isNone(claudeToken)) return "The senior engineer is unavailable. Solve it yourself.";
+						return yield* answer(claudeToken.value, e, question, context, big).pipe(
+							Effect.tap((text) =>
+								slack.post(intern.channel, intern.threadTs, text.slice(0, 3500), e).pipe(Effect.ignore),
 							),
-					),
-				);
+							Effect.map((text) => `${badge(e)} says:\n${text || "Nothing. They left."}`),
+							Effect.orElseSucceed(() => "The senior engineer is unavailable. Solve it yourself."),
+						);
+					}),
+				),
+			);
+
+		/** A thread reply that names the thread's engineer while they work goes to them; true when it did. */
+		const steer = (channel: string, threadTs: string, who: string, text: string) =>
+			Effect.gen(function* () {
+				const call = onCall.get(`${channel}:${threadTs}`);
+				if (!call?.working || call.conversationId === undefined) return false;
+				if (!new RegExp(`\\b${call.persona.name}\\b`, "i").test(text)) return false;
+				return yield* office.steer(call.conversationId, `[Slack] ${who} replied in the thread:\n${text}`);
 			});
 
-		return { consult };
+		return { consult, steer };
 	});

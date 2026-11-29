@@ -171,7 +171,12 @@ export class Office extends Context.Service<
 		/** Deletes a Sprite for good. */
 		destroy(sprite: string): Effect.Effect<void, OfficeError>;
 		/** Starts a new intern's conversation, working at `sprite`. Returns the conversation ID. */
-		hire(sprite: string, instructions: string): Effect.Effect<number, OfficeError>;
+		/** A new conversation at `sprite`; `model` picks another provider's model, such as Claude for engineers. */
+		hire(
+			sprite: string,
+			instructions: string,
+			model?: { readonly provider: string; readonly modelId: string },
+		): Effect.Effect<number, OfficeError>;
 		/** Moves an intern's tools to another Sprite, for a rehire at a different desk. */
 		move(conversationId: number, sprite: string): Effect.Effect<void, OfficeError>;
 		/**
@@ -372,13 +377,13 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) {
 							if (!/not.?found|404/i.test(String(e))) throw e;
 						});
 					}),
-				hire: (sprite, instructions) =>
+				hire: (sprite, instructions, model) =>
 					op("hire", async () => {
 						const c = await harness.createConversation(
 							{
 								ownership: { kind: "ownerless" },
 								agent: {
-									model: { provider: PROVIDER, modelId: llm.modelId },
+									model: model ?? { provider: PROVIDER, modelId: llm.modelId },
 									// No turn limit: the 15-minute shift clock is what ends a long run.
 									instructions,
 								},

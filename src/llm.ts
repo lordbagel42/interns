@@ -1,9 +1,12 @@
+import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { createModels, createProvider, type Models } from "@earendil-works/pi-ai/models";
-import { Context, Effect, Layer, Redacted, Schema } from "effect";
+import { Context, Effect, Layer, Option, Redacted, Schema } from "effect";
 import { AppConfig } from "./config.ts";
 
 export const PROVIDER = "nexus";
+/** Claude, through a Claude Code token, for senior engineers; registered only when CLAUDE_CODE_OAUTH_TOKEN is set. */
+export const CLAUDE_PROVIDER = "claude";
 
 export class LlmError extends Schema.TaggedError<LlmError>()("LlmError", {
 	message: Schema.String,
@@ -29,7 +32,7 @@ export class Llm extends Context.Service<
 	static readonly layer = Layer.effect(
 		Llm,
 		Effect.gen(function* () {
-			const { llmBase, llmModel, llmKey } = yield* AppConfig;
+			const { llmBase, llmModel, llmKey, claudeToken } = yield* AppConfig;
 			const apiKey = Redacted.value(llmKey);
 			const models = createModels();
 			models.setProvider(
@@ -64,6 +67,36 @@ export class Llm extends Context.Service<
 					api: openAICompletionsApi(),
 				}),
 			);
+			if (Option.isSome(claudeToken)) {
+				const token = Redacted.value(claudeToken.value);
+				models.setProvider(
+					createProvider({
+						id: CLAUDE_PROVIDER,
+						name: "Claude",
+						baseUrl: "https://api.anthropic.com",
+						auth: {
+							apiKey: {
+								name: "CLAUDE_CODE_OAUTH_TOKEN",
+								resolve: async () => ({ auth: { apiKey: token }, source: "env" }),
+							},
+						},
+						models: (["claude-sonnet-5-5", "claude-opus-5-5"] as const).map((id) => ({
+							id,
+							name: id,
+							api: "anthropic-messages",
+							provider: CLAUDE_PROVIDER,
+							baseUrl: "https://api.anthropic.com",
+							reasoning: false,
+							input: ["text", "image"] as Array<"text" | "image">,
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+							contextWindow: 200_000,
+							maxTokens: 32_000,
+							type: "chat" as const,
+						})),
+						api: anthropicMessagesApi(),
+					}),
+				);
+			}
 
 			const json = <S extends Schema.Top>(schema: S, system: string, user: string) =>
 				Effect.tryPromise({
