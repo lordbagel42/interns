@@ -192,7 +192,7 @@ const n = (x: number) => x.toLocaleString("en-US");
 				<div class="flex flex-col gap-5 lg:col-span-2">
 					<h2 class="text-3xl font-semibold tracking-tight sm:text-4xl">One shift, start to fired</h2>
 					<p class="max-w-2xl text-[17px] leading-relaxed text-muted-foreground">
-						A real thread from the Hack Club Slack, replayed. raygen asked for a fix on his own site. Juniper, Intern #183,
+						A real thread from the Hack Club Slack, replayed. raygen asked for a fix on their own site. Juniper, Intern #183,
 						<a
 							href="https://github.com/lordbagel42/personal-site/pull/15"
 							class="text-foreground underline decoration-foreground/30 underline-offset-4 hover:decoration-foreground"
