@@ -1,4 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { board as openBoard } from "@vercel/board";
+import { local } from "@vercel/board/backend-local";
 import {
 	type Cause,
 	Context,
@@ -17,7 +19,7 @@ import { AppConfig } from "./config.ts";
 import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
 import { Llm } from "./llm.ts";
 import { Memory } from "./memory.ts";
-import { type HandIn, type Issue, Office, type RunOutcome, type Desk as Tools } from "./office.ts";
+import { type HandIn, type Issue, Office, type RunOutcome, type TeamRequest, type Desk as Tools } from "./office.ts";
 import {
 	badge,
 	badgeCard,
@@ -58,7 +60,11 @@ const SHIFT = "15 minutes";
 const Triage = Schema.Struct({
 	for_intern: Schema.Boolean,
 	task: Schema.String,
+	team: Schema.optional(Schema.Number),
 });
+
+/** The most interns one request can put on a task; they share one desk. */
+const MAX_TEAM = 3;
 
 const Invented = Schema.Struct({
 	name: Schema.String,
@@ -87,7 +93,8 @@ When unsure between "intern" and "nobody", choose "intern". Reply with JSON only
 const TRIAGE_PROMPT = `You screen Slack messages for "Intern HR", a bot that hires a throwaway AI intern (with its own Linux computer) to do a task.
 Decide whether the message is asking an intern to do something now. "intern come fix this", "hey intern, summarize this thread", "can an intern check why CI fails" are requests. Talking about interns ("our intern program", "I was an intern at Google", "the intern did great") is not.
 If it is a request, restate the task in one or two plain sentences, resolving words like "this" from the conversation when you can.
-Reply with JSON only: {"for_intern": boolean, "task": string}. Use "" for task when for_intern is false.`;
+Also decide how many interns they ask for: 1, unless the message asks for several to work together ("get 3 interns on this", "a team of interns", "two interns build this"). At most ${MAX_TEAM}.
+Reply with JSON only: {"for_intern": boolean, "task": string, "team": number}. Use "" for task when for_intern is false.`;
 
 const instructions = (
 	p: Persona,
@@ -134,6 +141,20 @@ const transcript = (lines: ReadonlyArray<ContextLine>) =>
 		? "(no other messages)"
 		: lines.map((l) => `[${l.author}] ${l.text.length > 1500 ? `${l.text.slice(0, 1500)}…` : l.text}`).join("\n");
 
+/** What a team member needs to know about working with the others, for the end of their assignment. */
+const teamBrief = (crew: ReadonlyArray<Persona>, me: Persona) => {
+	const lead = crew[0] as Persona;
+	const names = crew.map((p) => `${p.name} (#${p.number}${p === lead ? ", lead" : ""})`).join(", ");
+	return `
+
+You are on a team of ${crew.length} interns who do this one task together: ${names}. ${me === lead ? "You are the lead." : `${lead.name} is the lead.`}
+- You all share ONE computer: the same files, services and ports. Work in your own directory or git branch where you can. Do not stop processes that you did not start. Use different ports.
+- Split the work at the start. The lead adds tasks with team_tasks (add). Before you start a task, claim it with team_tasks (claim). When you finish it, mark it done with a short result.
+- Use team_message to tell your teammates what you do, what you changed and what you need. Their messages come to you as "[Team] Name: ...".
+- Slack replies can go to all of you. If a reply names a teammate, let that teammate answer. Otherwise the lead answers.
+- ${me === lead ? "Your hand_in result is the team's deliverable. Before you hand in, use team_tasks (list) and make sure that your teammates' tasks are done." : "The lead posts the team's deliverable. When your tasks are done, hand in a one-line note about your part."}`;
+};
+
 const assignment = (requester: string, text: string, task: string, lines: ReadonlyArray<ContextLine>) =>
 	`${requester} wrote: "${text}"
 
@@ -163,7 +184,9 @@ export class Hr extends Context.Service<
 	static readonly layer = Layer.effect(
 		Hr,
 		Effect.gen(function* () {
-			const { maxInterns, publicUrl, feedbackUrl, bugreportUsers } = yield* AppConfig;
+			const { maxInterns, publicUrl, feedbackUrl, bugreportUsers, dataDir } = yield* AppConfig;
+			/** Teams' channels and task lists, on the front desk's volume. Interns reach it only through their tools. */
+			const teamBoard = openBoard({ backend: local({ dir: `${dataDir}/board` }) });
 			const watchUrl = (i: Intern) => `${publicUrl}/interns/${i.viewKey}`;
 			const slack = yield* Slack;
 			const office = yield* Office;
@@ -223,9 +246,12 @@ export class Hr extends Context.Service<
 					const claimed = yield* deskLock.withPermits(1)(
 						Effect.gen(function* () {
 							const desks = yield* interns.desks;
-							const people = new Map((yield* interns.all).map((i) => [i.number, i]));
+							const everyone = yield* interns.all;
+							const people = new Map(everyone.map((i) => [i.number, i]));
 							const at = (d: Desk) => (d.occupant === null ? undefined : people.get(d.occupant));
-							const free = desks.filter((d) => at(d)?.status !== "working");
+							// A team shares one desk: it stays busy while anyone at it is still working.
+							const busy = new Set(everyone.filter((i) => i.status === "working").map((i) => i.sprite));
+							const free = desks.filter((d) => !busy.has(d.name));
 							const pick =
 								free.find((d) => at(d) === undefined) ??
 								free.toSorted((x, y) => (at(x)?.firedAt ?? 0) - (at(y)?.firedAt ?? 0))[0];
@@ -300,6 +326,68 @@ export class Hr extends Context.Service<
 				{ concurrency: "unbounded", discard: true },
 			);
 
+			/** An intern's team: whoever was hired with them into the same thread and desk, them included, lead first. */
+			const crewOf = (intern: Intern) =>
+				interns
+					.inThread(intern.channel, intern.threadTs)
+					.pipe(
+						Effect.map((all) =>
+							all.filter((i) => i.sprite === intern.sprite && Math.abs(i.hiredAt - intern.hiredAt) < 120_000),
+						),
+					);
+
+			/** Does one thing on the intern's team board, as them, and says how it went. */
+			const teamwork = (intern: Intern) => async (request: TeamRequest) => {
+				const crew = await Effect.runPromise(crewOf(intern));
+				if (crew.length < 2) return "You work alone on this task, so you have no team board.";
+				const me = teamBoard.as(`intern-${intern.number}`);
+				const channel = `team-${intern.channel.toLowerCase()}-${intern.threadTs.replace(".", "-")}`;
+				// A fixed token per intern, so a claim survives a front-desk restart without HR storing it.
+				const token = createHash("sha256").update(`claim:${intern.viewKey}`).digest("base64url");
+				// Claims name the actor ("board:client:intern-12"), messages the profile ("intern-12").
+				const nameOf = (actor: string | undefined) =>
+					crew.find((i) => actor?.endsWith(`intern-${i.number}`))?.name ?? actor ?? "someone";
+				switch (request.action) {
+					case "message": {
+						await me.post(channel, request.text);
+						const mates = crew.filter((i) => i.number !== intern.number && i.status === "working");
+						for (const mate of mates)
+							await Effect.runPromise(office.steer(mate.conversationId, `[Team] ${intern.name}: ${request.text}`));
+						return mates.length > 0
+							? `Sent to ${mates.map((i) => i.name).join(", ")}.`
+							: "Posted on the board. No teammate is working now.";
+					}
+					case "add": {
+						const { task } = await me.tasks.create(channel, { text: request.text });
+						return `Added task ${task.id}. Claim it before you start it.`;
+					}
+					case "claim":
+						await me.tasks.claim(request.id, { lease: 3600, token });
+						return `You hold task ${request.id}. Mark it done when you finish it.`;
+					case "release":
+						await (await me.tasks.claim(request.id, { lease: 60, token })).release();
+						return `You gave task ${request.id} back.`;
+					case "done":
+						await (await me.tasks.claim(request.id, { lease: 60, token })).complete(request.result.slice(0, 1000));
+						return `Task ${request.id} is done.`;
+					case "list": {
+						const [{ tasks }, { messages }] = await Promise.all([
+							teamBoard.tasks.list({ channel, state: "all" }),
+							teamBoard.channel(channel).messages({ limit: 20 }),
+						]);
+						const ids = new Set(tasks.map((t) => t.message.id));
+						const taskLines = tasks.map(({ message: m }) => {
+							const t = m.task;
+							const holder = t?.claim ? `, held by ${nameOf(t.claim.actor)}` : "";
+							const result = t?.result ? `: ${t.result}` : "";
+							return `- #${m.id} [${t?.state ?? "?"}${holder}] ${m.text}${result}`;
+						});
+						const talk = messages.filter((m) => !ids.has(m.id)).map((m) => `- ${nameOf(m.author?.name)}: ${m.text}`);
+						return `Team: ${crew.map((i) => `${i.name} (${i.status})`).join(", ")}\n\nTasks:\n${taskLines.join("\n") || "(none yet)"}\n\nLatest messages:\n${talk.join("\n") || "(none yet)"}`;
+					}
+				}
+			};
+
 			/** What HR remembers that could help with a task, as a section for the intern's assignment. */
 			const recollection = (requester: string, task: string) =>
 				memory
@@ -357,7 +445,11 @@ export class Hr extends Context.Service<
 				const pinkSlip = layoff ? `:no_entry: *${badge(p)} has been let go ${letGoBecause}.*` : firing(p, mood);
 				yield* slack.post(intern.channel, intern.threadTs, pinkSlip).pipe(Effect.ignore);
 				yield* slack.post(intern.channel, intern.threadTs, `_${lastWords}_`, p).pipe(Effect.ignore);
-				yield* office.fire(intern.sprite);
+				// Teammates may still be working at the same desk; only the last one out lets it sleep.
+				const stillThere = (yield* interns.working).some(
+					(i) => i.sprite === intern.sprite && i.number !== intern.number,
+				);
+				if (!stillThere) yield* office.fire(intern.sprite);
 				const now = Date.now();
 				yield* interns.update(intern.number, {
 					status: "fired",
@@ -503,6 +595,7 @@ export class Hr extends Context.Service<
 				const desk: Tools = {
 					say: (text) => inOrder(post(text)),
 					recall: (question) => Effect.runPromise(memory.recall(question)),
+					team: teamwork(intern),
 					share: (filename, data, comment) =>
 						inOrder(slack.upload(intern.channel, intern.threadTs, filename, data, comment, p)),
 					handIn: (work) => Effect.runSync(Ref.set(handedIn, work)),
@@ -713,35 +806,39 @@ export class Hr extends Context.Service<
 				);
 			});
 
+			/** Hires `size` interns onto one task. A team shares one desk and one seat, and each member works their own shift. */
 			const hire = Effect.fn("Hr.hire")(function* (
 				event: MessageEvent,
 				threadTs: string,
 				requester: string,
 				task: string,
+				size = 1,
 			) {
 				const welcome = onboarding();
 				const welcomeTs = yield* slack.post(event.channel, threadTs, welcome).pipe(Effect.orElseSucceed(() => ""));
 				const lines = yield* slack.context(event.channel, event.thread_ts);
-				const number = yield* Ref.updateAndGet(lastNumber, (n) => n + 1);
-				// The name registry: every name HR gave out, so no intern gets the name of an earlier one.
-				const registry = [...(yield* Ref.get(nameRegistry))];
-				const note =
-					registry.length === 0
-						? "No intern has a name yet. Pick any name."
-						: `Earlier interns have these names. Do not use one of them:\n${registry.slice(-80).join(", ")}`;
-				const invented = yield* llm
-					.json(
-						Invented,
-						PERSONA_PROMPT,
-						`The task: ${task}\n\n${note}\n\nThe conversation, oldest first:\n${transcript(lines.slice(-15))}`,
-					)
-					.pipe(Effect.option);
-				const name = yield* claimName(Option.map(invented, (i) => i.name).pipe(Option.getOrUndefined));
-				const persona = Option.isSome(invented)
-					? inventedPersona(number, invented.value, name)
-					: newPersona(number, name);
+				const crew: Array<Persona> = [];
+				for (let k = 0; k < size; k++) {
+					const number = yield* Ref.updateAndGet(lastNumber, (n) => n + 1);
+					// The name registry: every name HR gave out, so no intern (teammates included) gets the name of an earlier one.
+					const registry = [...(yield* Ref.get(nameRegistry))];
+					const note =
+						registry.length === 0
+							? "No intern has a name yet. Pick any name."
+							: `Earlier interns have these names. Do not use one of them:\n${registry.slice(-80).join(", ")}`;
+					const invented = yield* llm
+						.json(
+							Invented,
+							PERSONA_PROMPT,
+							`The task: ${task}\n\n${note}\n\nThe conversation, oldest first:\n${transcript(lines.slice(-15))}`,
+						)
+						.pipe(Effect.option);
+					const name = yield* claimName(Option.map(invented, (i) => i.name).pipe(Option.getOrUndefined));
+					crew.push(Option.isSome(invented) ? inventedPersona(number, invented.value, name) : newPersona(number, name));
+				}
+				const lead = crew[0] as Persona;
 				const desk = yield* claimDesk(
-					number,
+					lead.number,
 					slack.post(event.channel, threadTs, "Desks are still being set up. Hang tight.").pipe(Effect.ignore),
 				);
 				const [, remembered] = yield* Effect.all(
@@ -749,54 +846,67 @@ export class Hr extends Context.Service<
 					{ concurrency: "unbounded" },
 				);
 				const sprite = desk.name;
-				const conversationId = yield* office.hire(sprite, instructions(persona));
-				const intern: Intern = {
-					...persona,
-					sprite,
-					conversationId,
-					status: "working",
-					channel: event.channel,
-					threadTs,
-					requester,
-					jobTitle: null,
-					mood: null,
-					lastWords: null,
-					hiredAt: Date.now(),
-					firedAt: null,
-					tenureMs: 0,
-					rehires: 0,
-					networkPolicy: null,
-					viewKey: randomUUID().replaceAll("-", ""),
-				};
-				yield* interns.insert(intern);
-				// The "badge printing" message turns into the printed badge.
-				if (welcomeTs)
+				const members: Array<Intern> = [];
+				for (const persona of crew) {
+					const conversationId = yield* office.hire(sprite, instructions(persona));
+					const intern: Intern = {
+						...persona,
+						sprite,
+						conversationId,
+						status: "working",
+						channel: event.channel,
+						threadTs,
+						requester,
+						jobTitle: null,
+						mood: null,
+						lastWords: null,
+						hiredAt: Date.now(),
+						firedAt: null,
+						tenureMs: 0,
+						rehires: 0,
+						networkPolicy: null,
+						viewKey: randomUUID().replaceAll("-", ""),
+					};
+					yield* interns.insert(intern);
+					members.push(intern);
+					// The "badge printing" message turns into the lead's printed badge; teammates get badges of their own.
+					const printAt = persona === lead && welcomeTs ? welcomeTs : undefined;
 					yield* slack
 						.card(
 							event.channel,
 							threadTs,
 							badgeCard(persona, { supervisor: requester, desk: sprite, watchUrl: watchUrl(intern), rehires: 0 }),
 							undefined,
-							welcomeTs,
+							printAt,
 						)
 						.pipe(
 							Effect.tapError((e) => Effect.logWarning(`could not print a badge: ${e.message}`)),
 							Effect.catch(() =>
-								slack.update(event.channel, welcomeTs, welcome, [
-									{ type: "section", text: { type: "mrkdwn", text: welcome } },
-									watchLink(watchUrl(intern), persona.name),
-								]),
+								printAt
+									? slack.update(event.channel, printAt, welcome, [
+											{ type: "section", text: { type: "mrkdwn", text: welcome } },
+											watchLink(watchUrl(intern), persona.name),
+										])
+									: Effect.void,
 							),
+							Effect.ignore,
 						);
-				yield* Effect.logInfo(`hired ${badge(persona)} in ${sprite}`);
-				yield* slack.post(event.channel, threadTs, hello(persona), persona).pipe(Effect.ignore);
+					yield* Effect.logInfo(`hired ${badge(persona)} in ${sprite}${size > 1 ? ` (team of ${size})` : ""}`);
+					yield* slack.post(event.channel, threadTs, hello(persona), persona).pipe(Effect.ignore);
+				}
 				yield* memory.remember(
 					event.channel,
 					threadTs,
 					{ slackUser: event.user ?? "", name: requester },
 					event.text ?? "",
 				);
-				yield* shift(intern, `${assignment(requester, event.text ?? "", task, lines)}${remembered}`);
+				const brief = `${assignment(requester, event.text ?? "", task, lines)}${remembered}`;
+				yield* Effect.all(
+					members.map((intern, k) =>
+						shift(intern, size > 1 ? `${brief}${teamBrief(crew, crew[k] as Persona)}` : brief),
+					),
+					{ concurrency: "unbounded", discard: true },
+				);
 			});
 
 			const rehire = Effect.fn("Hr.rehire")(function* (
@@ -913,63 +1023,77 @@ export class Hr extends Context.Service<
 				let confirmed = false;
 				let newRequest = false;
 				if (event.thread_ts) {
-					const current = yield* interns.byThread(event.channel, event.thread_ts);
-					if (Option.isSome(current) && current.value.status === "working") {
-						const intern = current.value;
+					const crew = (yield* interns.inThread(event.channel, event.thread_ts)).filter((i) => i.status === "working");
+					const lead = crew[0];
+					if (lead) {
 						if (!(yield* slack.confirm(event))) return;
 						confirmed = true;
 						const who = yield* slack.userName(user);
 						const lines = yield* slack.context(event.channel, event.thread_ts, 12);
+						const names = crew.map((i) => i.name).join(", ");
 						const { to } = yield* llm
 							.json(
 								ReplyTriage,
 								REPLY_PROMPT,
-								`The intern is ${intern.name}, hired by ${intern.requester}.\n\nRecent thread, oldest first:\n${transcript(lines)}\n\nNew message from ${who}:\n${text}`,
+								`The ${crew.length > 1 ? `interns are a team: ${names}` : `intern is ${lead.name}`}, hired by ${lead.requester}.\n\nRecent thread, oldest first:\n${transcript(lines)}\n\nNew message from ${who}:\n${text}`,
 							)
 							.pipe(Effect.orElseSucceed(() => ({ to: "intern" as const })));
-						yield* Effect.logInfo(`reply in ${badge(personaOf(intern))}'s thread from ${who}: ${to}`);
+						yield* Effect.logInfo(`reply in ${badge(personaOf(lead))}'s thread from ${who}: ${to}`);
 						if (to === "nobody") return;
+						// A reply that names someone on a team is for them; otherwise it's for everyone.
+						const named = crew.filter((i) =>
+							new RegExp(`\\b${i.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text),
+						);
+						const targets = named.length > 0 ? named : crew;
 						if (to === "fire") {
 							// Only whoever hired them (or raygen) gets to end someone else's internship.
-							if (who !== intern.requester && user !== MAINTAINER) {
+							if (who !== lead.requester && user !== MAINTAINER) {
 								yield* slack
-									.post(event.channel, threadTs, `Only ${intern.requester}, who hired ${intern.name}, can fire them.`)
+									.post(event.channel, threadTs, `Only ${lead.requester}, who hired ${names}, can fire them.`)
 									.pipe(Effect.ignore);
 								return;
 							}
-							yield* dismiss(intern, `by ${who}`);
+							for (const intern of targets) yield* dismiss(intern, `by ${who}`);
 							yield* slack.react(event.channel, event.ts, "wave");
 							return;
 						}
 						if (to === "intern") {
-							const role = who === intern.requester ? "the person who hired you" : "someone else in the thread";
-							const mailbox = lingering.get(intern.number);
-							if (mailbox) {
-								yield* Queue.offer(
-									mailbox,
-									`[Slack] ${who} (${role}) replied in your thread after you handed in. You're still here: do what they ask, then call hand_in again.\n${text}`,
+							let heard = false;
+							for (const intern of targets) {
+								const role = who === intern.requester ? "the person who hired you" : "someone else in the thread";
+								const mailbox = lingering.get(intern.number);
+								if (mailbox) {
+									yield* Queue.offer(
+										mailbox,
+										`[Slack] ${who} (${role}) replied in your thread after you handed in. You're still here: do what they ask, then call hand_in again.\n${text}`,
+									);
+									heard = true;
+									continue;
+								}
+								if (
+									!(yield* office.steer(
+										intern.conversationId,
+										`[Slack] ${who} (${role}) replied in your thread:\n${text}`,
+									))
+								)
+									continue;
+								heard = true;
+								// Replies land between tool calls; say so when one is taking a while.
+								const last = (yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []))).at(
+									-1,
 								);
-								yield* memory.remember(event.channel, event.thread_ts, { slackUser: user, name: who }, text);
-								yield* slack.react(event.channel, event.ts, "eyes");
-								return;
+								if (last?.kind === "tool" && last.status === "running" && Date.now() - last.at > 20_000)
+									yield* slack
+										.post(
+											event.channel,
+											threadTs,
+											`${intern.name} is in the middle of \`${toolTitle(last.name, last.args)}\` (${Math.round((Date.now() - last.at) / 1000)}s so far). They'll see your message when it finishes.`,
+										)
+										.pipe(Effect.ignore);
 							}
-							const steered = yield* office.steer(
-								intern.conversationId,
-								`[Slack] ${who} (${role}) replied in your thread:\n${text}`,
-							);
-							if (!steered) return;
+							if (!heard) return;
 							yield* memory.remember(event.channel, event.thread_ts, { slackUser: user, name: who }, text);
 							yield* slack.react(event.channel, event.ts, "eyes");
-							// Replies land between tool calls; say so when one is taking a while.
-							const last = (yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []))).at(-1);
-							if (last?.kind === "tool" && last.status === "running" && Date.now() - last.at > 20_000)
-								yield* slack
-									.post(
-										event.channel,
-										threadTs,
-										`${intern.name} is in the middle of \`${toolTitle(last.name, last.args)}\` (${Math.round((Date.now() - last.at) / 1000)}s so far). They'll see your message when it finishes.`,
-									)
-									.pipe(Effect.ignore);
 							return;
 						}
 						newRequest = true;
@@ -1031,15 +1155,16 @@ export class Hr extends Context.Service<
 						TRIAGE_PROMPT,
 						`Conversation (oldest first):\n${transcript(lines)}\n\nMessage to screen:\n${text}`,
 					)
-					.pipe(Effect.orElseSucceed(() => ({ for_intern: direct, task: text })));
+					.pipe(Effect.orElseSucceed(() => ({ for_intern: direct, task: text, team: 1 })));
 				yield* Effect.logInfo(
 					`triaged ${event.channel}:${event.ts} in ${((Date.now() - seen) / 1000).toFixed(1)}s: ${triage.for_intern}`,
 				);
 				if (!triage.for_intern && !direct) return;
 				const requester = yield* slack.userName(user);
 				const task = triage.task || text;
+				const size = Math.min(MAX_TEAM, Math.max(1, Math.round(triage.team ?? 1)));
 				const seated = yield* waitlist(event.channel, threadTs, user);
-				yield* withSeat(Effect.andThen(seated, hire(event, threadTs, requester, task))).pipe(
+				yield* withSeat(Effect.andThen(seated, hire(event, threadTs, requester, task, size))).pipe(
 					Effect.ensuring(seated),
 					onboardingFailed(event.channel, threadTs),
 				);

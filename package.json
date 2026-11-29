@@ -26,6 +26,7 @@
 		"@openuidev/channels": "0.3.0",
 		"@openuidev/lang-core": "1.2.0",
 		"@slack/web-api": "8.5.0",
+		"@vercel/board": "0.57.0",
 		"effect": "4.1.7",
 		"zod": "4.6.7"
 	},

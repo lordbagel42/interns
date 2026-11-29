@@ -86,7 +86,17 @@ export type Desk = {
 	card(program: string): Promise<string>;
 	/** Asks HR's memory of people and past internships; undefined when it knows nothing relevant. */
 	recall(question: string): Promise<string | undefined>;
+	/** The team's shared board; resolves to what the intern hears back. Solo interns get a note that they work alone. */
+	team(request: TeamRequest): Promise<string>;
 };
+
+/** One thing an intern does on their team's board. */
+export type TeamRequest =
+	| { readonly action: "message"; readonly text: string }
+	| { readonly action: "list" }
+	| { readonly action: "add"; readonly text: string }
+	| { readonly action: "claim" | "release"; readonly id: string }
+	| { readonly action: "done"; readonly id: string; readonly result: string };
 
 /** A snapshot of a Sprite's health for bug reports; never fails the command, so partial output still arrives. */
 const DIAGNOSE = `echo "setup finished: $(test -f /home/sprite/.intern-ready && echo yes || echo no)"
@@ -358,13 +368,55 @@ export class Office extends Context.Service<
 				},
 			});
 
+			const onBoard = async (conversationId: number, request: TeamRequest) =>
+				(await desks
+					.get(conversationId)
+					?.team(request)
+					.catch((e: unknown) => `The board refused that: ${e instanceof Error ? e.message : String(e)}`)) ??
+				"Nobody is listening right now; keep working.";
+
+			const teamMessage = defineTool({
+				name: "team_message",
+				description:
+					"Send a message to your teammates when you work on a team: what you are doing, what you changed, what you need. It goes on the team's board and to every teammate who is working. Your teammates' messages reach you as \"[Team] Name: ...\".",
+				parameters: obj({ text: str({ description: "The message, in STE." }) }),
+				execute: async (args, api) => ({
+					output: [{ type: "text", text: await onBoard(api.conversationId, { action: "message", text: args.text }) }],
+				}),
+			});
+
+			const teamTasks = defineTool({
+				name: "team_tasks",
+				description:
+					"Your team's shared task list on the board. list: every task with its state and holder, and the latest team messages. add: put a new task on the list. claim: take a task before you start it. done: finish a task you hold, with a short result. release: give a task you hold back.",
+				parameters: obj({
+					action: oneOf(["list", "add", "claim", "done", "release"]),
+					text: opt(str({ description: "For add: what the task is, in one sentence." })),
+					id: opt(str({ description: "For claim, done and release: the task's ID from list or add." })),
+					result: opt(str({ description: "For done: what you did and where it is (files, branch, URL)." })),
+				}),
+				execute: async (args, api) => {
+					const say = (text: string) => ({ output: [{ type: "text" as const, text }] });
+					const { action } = args;
+					if (action === "list") return say(await onBoard(api.conversationId, { action }));
+					if (action === "add")
+						return args.text
+							? say(await onBoard(api.conversationId, { action, text: args.text }))
+							: say("add needs text.");
+					if (!args.id) return say(`${action} needs the task's id.`);
+					if (action === "done")
+						return say(await onBoard(api.conversationId, { action, id: args.id, result: args.result ?? "" }));
+					return say(await onBoard(api.conversationId, { action, id: args.id }));
+				},
+			});
+
 			const registry = createRegistry();
 			registry.install(CodingTools);
 			registry.install(createSpritesExtension());
 			registry.install(
 				defineExtension({
 					name: "intern",
-					tools: [say, shareFile, handIn, reportIssue, myStats, myHistory, card, recall],
+					tools: [say, shareFile, handIn, reportIssue, myStats, myHistory, card, recall, teamMessage, teamTasks],
 				}),
 			);
 			const openui = openuiFiles();
