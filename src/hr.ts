@@ -40,6 +40,9 @@ const canBugreport = (user: string, extra: ReadonlyArray<string>) => user === MA
 const canHire = (user: string, extra: ReadonlyArray<string>) =>
 	extra.length === 0 || user === MAINTAINER || extra.includes(user);
 
+/** HR's answer when someone who is not an HR admin asks HR itself to delete, edit, read or change something. */
+const NOT_AN_ADMIN = "Only Intern HR admins can ask HR for that.";
+
 /** How long a rehired intern sticks around after handing in, in case the thread needs anything else. */
 const LINGER = "15 minutes";
 
@@ -496,7 +499,10 @@ export class Hr extends Context.Service<
 							.pipe(Effect.orElseSucceed(() => ({ to: "intern" as const })));
 						yield* Effect.logInfo(`reply in ${badge(personaOf(lead))}'s thread from ${who}: ${to}`);
 						if (to === "nobody") return;
-						if (to === "hr" && backOffice.isAdmin(user)) return yield* backOffice.handle(event);
+						if (to === "hr")
+							return yield* backOffice.isAdmin(user)
+								? backOffice.handle(event)
+								: slack.post(event.channel, threadTs, NOT_AN_ADMIN).pipe(Effect.ignore);
 						// A reply that names someone on a team is for them; otherwise it's for everyone.
 						const named = crew.filter((i) =>
 							new RegExp(`\\b${i.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text),
@@ -657,9 +663,11 @@ export class Hr extends Context.Service<
 				yield* Effect.logInfo(
 					`triaged ${event.channel}:${event.ts} in ${((Date.now() - seen) / 1000).toFixed(1)}s: ${triage.for_intern}`,
 				);
-				if (triage.for_hr && backOffice.isAdmin(user)) {
+				if (triage.for_hr) {
 					yield* release;
-					return yield* backOffice.handle(event);
+					return yield* backOffice.isAdmin(user)
+						? backOffice.handle(event)
+						: slack.post(event.channel, threadTs, NOT_AN_ADMIN).pipe(Effect.ignore);
 				}
 				// Mentioning HR is not a task by itself: "@Intern HR" alone or "@Intern HR thanks" hires nobody.
 				if (!triage.for_intern && !newRequest) {
