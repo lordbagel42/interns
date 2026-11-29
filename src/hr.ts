@@ -398,7 +398,6 @@ export class Hr extends Context.Service<
 			/** Does one thing on the intern's team board, as them, and says how it went. */
 			const teamwork = (intern: Intern) => async (request: TeamRequest) => {
 				const crew = await Effect.runPromise(crewOf(intern));
-				if (crew.length < 2) return "You work alone on this task, so you have no team board.";
 				const me = teamBoard.as(`intern-${intern.number}`);
 				const channel = `team-${intern.channel.toLowerCase()}-${intern.threadTs.replace(".", "-")}`;
 				// A fixed token per intern, so a claim survives a front-desk restart without HR storing it.
