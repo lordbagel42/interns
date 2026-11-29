@@ -391,16 +391,22 @@ export class Hr extends Context.Service<
 				// The intern's thinking steps, as one plan block in the thread that follows along while they work.
 				const watch = watchLink(watchUrl(intern), p.name);
 				const working = `${p.name} is working…`;
-				const board = yield* slack
+				const newBoard = slack
 					.postBlocks(intern.channel, intern.threadTs, working, planBlocks(working, [], false, watch), p)
 					.pipe(Effect.orElseSucceed(() => ""));
+				// Each run gets its own plan block, posted where the conversation is, showing that run's steps.
+				let board = yield* newBoard;
+				let boardSince = 0;
+				// When the intern last posted in the thread, so a follow-up's hand-in doesn't repeat what it just said.
+				let lastSpoke = 0;
 				const post = (text: string) =>
-					slack
-						.post(intern.channel, intern.threadTs, text, p)
-						.pipe(
-							Effect.ignore,
-							Effect.andThen(memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, text)),
-						);
+					Effect.sync(() => {
+						lastSpoke = Date.now();
+					}).pipe(
+						Effect.andThen(slack.post(intern.channel, intern.threadTs, text, p)),
+						Effect.ignore,
+						Effect.andThen(memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, text)),
+					);
 				// What the intern writes outside its tools shows as its message on the transcript page, so it goes in the
 				// thread too. Text from before this shift started (a restart's rejoin) was already relayed.
 				const relayed = new Set<string>();
@@ -434,7 +440,14 @@ export class Hr extends Context.Service<
 				let shown = "";
 				const show = (title: string, done: boolean) =>
 					relay.pipe(
-						Effect.map((steps) => planBlocks(title, steps, done, watch)),
+						Effect.map((steps) =>
+							planBlocks(
+								title,
+								steps.filter((s) => s.at >= boardSince),
+								done,
+								watch,
+							),
+						),
 						Effect.flatMap((blocks) => {
 							const json = JSON.stringify(blocks);
 							if (!board || json === shown) return Effect.void;
@@ -515,7 +528,10 @@ export class Hr extends Context.Service<
 					// A hand-in made before a restart reached a desk that no longer exists; read it back from the transcript.
 					if (!(yield* Ref.get(handedIn))) {
 						const steps = yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []));
-						const last = steps.findLast((s) => s.kind === "tool" && s.name === "hand_in");
+						// A follow-up only counts a hand-in from this run, not the one before it.
+						const last = steps.findLast(
+							(s) => s.kind === "tool" && s.name === "hand_in" && (next === undefined || s.at >= runStart),
+						);
 						const args = (last?.kind === "tool" ? last.args : undefined) as Record<string, string> | undefined;
 						if (args?.result)
 							yield* Ref.set(handedIn, {
@@ -537,18 +553,23 @@ export class Hr extends Context.Service<
 					const work = yield* Ref.get(handedIn);
 					// Only after a fresh hand-in on a rehire; a restart rejoin (no input) just finishes up.
 					if (intern.rehires === 0 || next === undefined || !work || laidOff.has(intern.number)) break;
-					yield* slack.post(intern.channel, intern.threadTs, work.result, p).pipe(Effect.ignore);
-					yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, work.result);
+					const followUp = next !== input;
+					// A follow-up answered in the thread already; its hand-in is just a summary of that.
+					if (!followUp || lastSpoke < runStart) {
+						yield* slack.post(intern.channel, intern.threadTs, work.result, p).pipe(Effect.ignore);
+						yield* memory.remember(intern.channel, intern.threadTs, { intern: intern.number }, work.result);
+					}
 					resultPosted = true;
 					const mailbox = yield* Queue.unbounded<string>();
 					lingering.set(intern.number, mailbox);
-					yield* slack
-						.post(
-							intern.channel,
-							intern.threadTs,
-							`:hourglass_flowing_sand: ${p.name} is sticking around for ${LINGER} in case you need anything else. Reply in this thread.`,
-						)
-						.pipe(Effect.ignore);
+					if (!followUp)
+						yield* slack
+							.post(
+								intern.channel,
+								intern.threadTs,
+								`:hourglass_flowing_sand: ${p.name} is sticking around for ${LINGER} in case you need anything else. Reply in this thread.`,
+							)
+							.pipe(Effect.ignore);
 					const reply = yield* Queue.take(mailbox).pipe(
 						Effect.timeoutOption(LINGER),
 						Effect.ensuring(Effect.sync(() => lingering.delete(intern.number))),
@@ -559,6 +580,8 @@ export class Hr extends Context.Service<
 					yield* Ref.set(handedIn, undefined);
 					stints.set(intern.number, Date.now());
 					shown = "";
+					boardSince = Date.now();
+					board = yield* newBoard;
 					live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
 				}
 				stints.delete(intern.number);
