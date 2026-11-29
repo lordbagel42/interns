@@ -337,41 +337,54 @@ export class Office extends Context.Service<
 					op("resetDesk", async () => {
 						sprites.release(name);
 						await (await client.sprite(name).restoreCheckpoint(golden)).processAll(() => {});
-						// Desks set up before demos went public are still private.
-						await client.updateURLSettings(name, { auth: "public" });
-						await until(name, 90, "pg_isready", ["-q"]);
-						// The OpenUI files come from this deploy rather than the checkpoint, so every desk has the current ones.
-						await client.sprite(name).execFileHTTP(
-							"node",
-							[
-								"-e",
-								`const fs = require("fs"); fs.mkdirSync(${JSON.stringify(OPENUI_DIR)}, { recursive: true });
+						// Nothing here waits for each other, and each is a round trip to the Sprite.
+						await Promise.all([
+							// Desks set up before demos went public are still private.
+							client.updateURLSettings(name, { auth: "public" }),
+							// The OpenUI files come from this deploy rather than the checkpoint, so every desk has the current ones.
+							client.sprite(name).execFileHTTP(
+								"node",
+								[
+									"-e",
+									`const fs = require("fs"); fs.mkdirSync(${JSON.stringify(OPENUI_DIR)}, { recursive: true });
 for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) fs.writeFileSync(${JSON.stringify(OPENUI_DIR)} + "/" + n, t);`,
-							],
-							{ input: JSON.stringify(openui) },
-						);
-						for (const [command, script] of Object.entries(COMMANDS))
-							await client
-								.sprite(name)
-								.execFileHTTP(
-									"bash",
-									["-c", `sudo tee /usr/local/bin/${command} >/dev/null && sudo chmod +x /usr/local/bin/${command}`],
-									{ input: script },
-								);
-						await client.sprite(name).execFileHTTP(
-							"node",
-							[
-								"-e",
-								`const fs = require("fs"), path = require("path");
+								],
+								{ input: JSON.stringify(openui) },
+							),
+							...Object.entries(COMMANDS).map(([command, script]) =>
+								client
+									.sprite(name)
+									.execFileHTTP(
+										"bash",
+										["-c", `sudo tee /usr/local/bin/${command} >/dev/null && sudo chmod +x /usr/local/bin/${command}`],
+										{ input: script },
+									),
+							),
+							client.sprite(name).execFileHTTP(
+								"node",
+								[
+									"-e",
+									`const fs = require("fs"), path = require("path");
 for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) {
 	const file = path.join(${JSON.stringify(SKILLS_DIR)}, n);
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	fs.writeFileSync(file, t);
 }`,
-							],
-							{ input: JSON.stringify(FIRECRAWL_SKILLS) },
-						);
-					}),
+								],
+								{ input: JSON.stringify(FIRECRAWL_SKILLS) },
+							),
+						]);
+					}).pipe(
+						// Postgres answers about 11 s after a restore, since it recovers from the running state the golden checkpoint
+						// caught. The intern starts meanwhile instead of waiting for a database most tasks never touch.
+						Effect.tap(() =>
+							op("postgres", () => until(name, 90, "pg_isready", ["-q"])).pipe(
+								Effect.tapError((e) => Effect.logWarning(`Postgres on ${name} did not come back: ${e.message}`)),
+								Effect.ignore,
+								Effect.forkDetach(),
+							),
+						),
+					),
 				destroy: (name) =>
 					op("destroy", async () => {
 						sprites.release(name);

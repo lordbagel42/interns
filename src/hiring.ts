@@ -11,7 +11,8 @@ import { type ContextLine, type MessageEvent, Slack } from "./slack.ts";
 /** Hiring: a new intern or team for a request, a rehire, and a coordinator's hire_teammate. */
 export const makeHiring = (hr: {
 	readonly watchUrl: (intern: Intern) => string;
-	readonly cast: (task: string, lines: ReadonlyArray<ContextLine>) => Effect.Effect<Persona>;
+	readonly nextNumber: Effect.Effect<number>;
+	readonly cast: (task: string, lines: ReadonlyArray<ContextLine>, number?: number) => Effect.Effect<Persona>;
 	readonly onboard: (
 		persona: Persona,
 		at: {
@@ -37,7 +38,7 @@ export const makeHiring = (hr: {
 		const memory = yield* Memory;
 		const office = yield* Office;
 		const slack = yield* Slack;
-		const { watchUrl, cast, onboard, claimDesk, roster, onboarded, shift } = hr;
+		const { watchUrl, nextNumber, cast, onboard, claimDesk, roster, onboarded, shift } = hr;
 
 		/** What HR remembers that could help with a task, as a section for the intern's assignment. */
 		const recollection = (requester: string, handle: string, task: string) =>
@@ -90,20 +91,34 @@ export const makeHiring = (hr: {
 					: Effect.void;
 			yield* doing("Reading the thread…");
 			const lines = yield* slack.context(event.channel, event.thread_ts);
-			yield* doing("Picking a name and a personality…");
-			const persona = yield* cast(task, lines);
-			yield* doing(`Finding a free desk for ${persona.name}…`);
-			const desk = yield* claimDesk(
-				persona.number,
-				doing(`No desk is free yet (all taken, or still being set up). ${persona.name} is waiting for one…`),
-			);
-			yield* doing(`Wiping ${desk.name} back to a fresh computer, and checking what HR remembers about ${requester}…`);
-			const [, remembered] = yield* Effect.all(
+			// The desk is claimed and wiped while the persona is cast, since the wipe is the slow part of a hire.
+			const number = yield* nextNumber;
+			const handle = yield* slack.userHandle(event.user ?? "");
+			const started = Date.now();
+			const [persona, [desk, remembered]] = yield* Effect.all(
 				[
-					office.resetDesk(desk.name, desk.golden),
-					recollection(requester, yield* slack.userHandle(event.user ?? ""), task),
+					doing("Picking a name and a personality, and finding a free desk…").pipe(
+						Effect.andThen(cast(task, lines, number)),
+					),
+					Effect.gen(function* () {
+						const desk = yield* claimDesk(
+							number,
+							doing("No desk is free yet (all taken, or still being set up). The new intern is waiting for one…"),
+						);
+						yield* doing(
+							`Wiping ${desk.name} back to a fresh computer, and checking what HR remembers about ${requester}…`,
+						);
+						const [, remembered] = yield* Effect.all(
+							[office.resetDesk(desk.name, desk.golden), recollection(requester, handle, task)],
+							{ concurrency: "unbounded" },
+						);
+						return [desk, remembered] as const;
+					}),
 				],
 				{ concurrency: "unbounded" },
+			);
+			yield* Effect.logInfo(
+				`${desk.name} and a persona for #${number} ready in ${((Date.now() - started) / 1000).toFixed(1)}s`,
 			);
 			yield* doing(`Opening ${persona.name}'s mailbox and starting their computer…`);
 			const coordinator = size > 1;

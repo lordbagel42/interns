@@ -53,9 +53,11 @@ export const makeOnboarding = (watchUrl: (intern: Intern) => string) =>
 						.pipe(Effect.ignore);
 				}),
 			);
+		/** The next intern number, so a hire can claim a desk before the persona is cast. */
+		const nextNumber = Ref.updateAndGet(lastNumber, (n) => n + 1);
 		/** A new persona for a task: a name nobody had before, a quirk, and a funny custom emoji. */
-		const cast = Effect.fn("Hr.cast")(function* (task: string, lines: ReadonlyArray<ContextLine>) {
-			const number = yield* Ref.updateAndGet(lastNumber, (n) => n + 1);
+		const cast = Effect.fn("Hr.cast")(function* (task: string, lines: ReadonlyArray<ContextLine>, reserved?: number) {
+			const number = reserved ?? (yield* nextNumber);
 			// semoji searches the emoji of the Hack Club Slack, so a new intern can sign a message with a funny custom emoji.
 			// It runs alongside the persona call, so a slow answer does not hold up the hire.
 			const funny = yield* Effect.forkChild(Effect.promise(() => funnyEmoji()));
@@ -149,5 +151,5 @@ export const makeOnboarding = (watchUrl: (intern: Intern) => string) =>
 			return intern;
 		});
 
-		return { cast, onboard, onboardingFailed };
+		return { nextNumber, cast, onboard, onboardingFailed };
 	});
