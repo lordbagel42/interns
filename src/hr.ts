@@ -432,7 +432,8 @@ export class Hr extends Context.Service<
 							(s) => s.kind === "tool" && s.name === "hand_in" && (next === undefined || s.at >= runStart),
 						);
 						const args = (last?.kind === "tool" ? last.args : undefined) as Record<string, string> | undefined;
-						if (args?.result)
+						// An empty result is still a hand-in: the intern answered in the thread.
+						if (args && typeof args.result === "string")
 							yield* Ref.set(handedIn, {
 								result: args.result,
 								mood: (["smug", "fine", "panicking", "failed"].includes(args.mood ?? "") ? args.mood : "fine") as Mood,
