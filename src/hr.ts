@@ -1633,8 +1633,11 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 					).pipe(
 						Effect.ensuring(seated),
 						onboardingFailed(event.channel, threadTs),
-						// A rehire that never started leaves them as they were.
-						Effect.tapCause(() => interns.update(former.number, { status: former.status })),
+						// A rehire that never started leaves them as they were. A restart (an interrupt) is not that: they stay on
+						// the clock, and the next front desk puts them back to work and posts their hand-in.
+						Effect.tapCause((cause) =>
+							Cause.hasInterruptsOnly(cause) ? Effect.void : interns.update(former.number, { status: former.status }),
+						),
 					);
 					return;
 				}
