@@ -78,6 +78,10 @@ export class Interns extends Context.Service<
 		update(number: number, patch: Partial<Intern>): Effect.Effect<void>;
 		/** Marks an event ID as seen; false if it was already. Slack retries deliveries. */
 		claimEvent(eventId: string): Effect.Effect<boolean>;
+		/** Hire requests (Slack message events, as JSON) whose intern is not on record yet, by channel:threadTs. */
+		savePendingHire(key: string, event: string): Effect.Effect<void>;
+		dropPendingHire(key: string): Effect.Effect<void>;
+		readonly pendingHires: Effect.Effect<ReadonlyArray<{ key: string; event: string; at: number }>>;
 	}
 >()("interns/Interns") {
 	static readonly layer = Layer.effect(
@@ -122,6 +126,15 @@ export class Interns extends Context.Service<
 				all: rows(sql`SELECT * FROM interns ORDER BY hiredAt DESC`),
 				update: (number, patch) =>
 					sql`UPDATE interns SET ${sql.update(patch)} WHERE number = ${number}`.pipe(Effect.asVoid, Effect.orDie),
+				savePendingHire: (key, event) =>
+					sql`INSERT OR REPLACE INTO pending_hires (key, event, at) VALUES (${key}, ${event}, ${Date.now()})`.pipe(
+						Effect.orDie,
+						Effect.asVoid,
+					),
+				dropPendingHire: (key) => sql`DELETE FROM pending_hires WHERE key = ${key}`.pipe(Effect.orDie, Effect.asVoid),
+				pendingHires: sql<{ key: string; event: string; at: number }>`SELECT key, event, at FROM pending_hires`.pipe(
+					Effect.orDie,
+				),
 				claimEvent: (eventId) =>
 					sql`INSERT OR IGNORE INTO slack_events (id, at) VALUES (${eventId}, ${Date.now()}) RETURNING id`.pipe(
 						Effect.map((r) => r.length > 0),
@@ -195,6 +208,11 @@ const Migrations = SqliteMigrator.layer({
 			const sql = yield* SqlClient.SqlClient;
 			// HR back office conversation for each Slack thread an admin asked it something in.
 			yield* sql`CREATE TABLE back_office_threads (channel TEXT NOT NULL, threadTs TEXT NOT NULL, conversationId INTEGER NOT NULL, PRIMARY KEY (channel, threadTs))`;
+		}),
+		"0008_pending_hires": Effect.gen(function* () {
+			const sql = yield* SqlClient.SqlClient;
+			// A hire a restart cut off before its intern was on record; the next front desk replays it.
+			yield* sql`CREATE TABLE pending_hires (key TEXT PRIMARY KEY, event TEXT NOT NULL, at INTEGER NOT NULL)`;
 		}),
 	}),
 });

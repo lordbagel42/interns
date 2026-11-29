@@ -1,4 +1,4 @@
-import { Cause, Context, Deferred, Effect, Fiber, Layer, Option, Queue, Ref, Schedule, Semaphore } from "effect";
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Ref, Schedule, Semaphore } from "effect";
 import { BackOffice } from "./back-office.ts";
 import {
 	BACK_FROM_RESTART,
@@ -135,7 +135,8 @@ export class Hr extends Context.Service<
 				onboard,
 				claimDesk,
 				roster,
-				onboarded,
+				// The intern is on record: a restart from here rejoins them, so their hire request needs no replay.
+				onboarded: (key: string) => onboarded(key).pipe(Effect.andThen(interns.dropPendingHire(key))),
 				shift: (intern, input) => shift(intern, input),
 			});
 
@@ -702,10 +703,15 @@ export class Hr extends Context.Service<
 				const requester = yield* slack.userName(user);
 				const task = triage.task || text;
 				const size = Math.max(1, Math.round(triage.team ?? 1));
+				// Saved until the intern is on record, so a restart mid-onboarding replays the request instead of losing it.
+				yield* interns.savePendingHire(key, JSON.stringify(event));
 				const seated = yield* waitlist(event.channel, threadTs, user);
 				yield* withSeat(Effect.andThen(seated, hire(event, threadTs, requester, task, size))).pipe(
 					Effect.ensuring(seated),
-					onboardingFailed(event.channel, threadTs, () => pendingHires.get(key) === gate),
+					onboardingFailed(event.channel, threadTs),
+					Effect.onExit((exit) =>
+						Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause) ? Effect.void : interns.dropPendingHire(key),
+					),
 					Effect.ensuring(release),
 				);
 			});
@@ -739,6 +745,16 @@ export class Hr extends Context.Service<
 						Effect.catchCause((cause) => Effect.logError("setting up desks failed", cause)),
 						Effect.forkDetach(),
 					);
+					// Hires a restart cut off before their intern was on record start over; old ones are dropped.
+					for (const { key, event, at } of yield* interns.pendingHires) {
+						yield* interns.dropPendingHire(key);
+						if (Date.now() - at > 15 * 60_000) continue;
+						yield* Effect.logInfo(`replaying a hire a restart cut off (${key})`);
+						yield* route(JSON.parse(event) as MessageEvent).pipe(
+							Effect.catchCause((cause) => Effect.logError("replaying a hire failed", cause)),
+							Effect.forkDetach(),
+						);
+					}
 					for (const intern of yield* interns.working) {
 						yield* Effect.logInfo(`rejoining ${badge(personaOf(intern))} after a restart`);
 						yield* withSeat(shift(intern, undefined)).pipe(

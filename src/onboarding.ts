@@ -41,12 +41,12 @@ export const makeOnboarding = (watchUrl: (intern: Intern) => string) =>
 			});
 		/**
 		 * Tells the thread a hire or rehire fell through, without Fly's or anyone's raw error text. A restart (an
-		 * interrupt) is not a failure once the intern is on the clock: the next front desk puts them back to work.
+		 * interrupt) is not a failure: the next front desk rejoins an intern on the clock and replays a cut-off hire.
 		 */
-		const onboardingFailed = (channel: string, threadTs: string, stillOnboarding: () => boolean = () => false) =>
+		const onboardingFailed = (channel: string, threadTs: string) =>
 			Effect.tapCause((cause: Cause.Cause<unknown>) =>
 				Effect.gen(function* () {
-					if (Cause.hasInterruptsOnly(cause) && !stillOnboarding()) return;
+					if (Cause.hasInterruptsOnly(cause)) return;
 					yield* Effect.logError("onboarding failed", cause);
 					yield* slack
 						.post(channel, threadTs, "HR lost the paperwork and couldn't onboard an intern. Try again in a minute.")
