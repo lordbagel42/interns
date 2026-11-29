@@ -85,7 +85,7 @@ export type TriggerRequest =
 /** One thing a lead employee asks HR to do about staff. */
 export type StaffRequest =
 	| { readonly action: "list" }
-	| { readonly action: "hire"; readonly task: string; readonly team: number }
+	| { readonly action: "hire"; readonly task: string; readonly team: number; readonly shadow?: string }
 	| { readonly action: "promote"; readonly who: string; readonly goal: string }
 	| { readonly action: "fire"; readonly who: string };
 
@@ -506,13 +506,16 @@ export class Office extends Context.Service<
 			const staff = defineTool({
 				name: "staff",
 				description:
-					"Lead employees only: manage interns. list: every intern on the clock or promoted, with their threads. hire: post a new requisition in your channel, and HR hires an intern (or a team of up to 3) for the task in its own thread. promote: make a former intern a regular employee with a standing goal. fire: let an intern or a regular employee go now.",
+					"Lead employees only: manage interns. list: every intern on the clock or promoted, with their threads. hire: post a new requisition in your channel, and HR hires an intern (or a team of up to 3) for the task in its own thread. With shadow, the intern instead shadows a regular employee: they work in that employee's thread, at that employee's computer, with the employee's goal and notes as context. promote: make a former intern a regular employee with a standing goal. fire: let an intern or a regular employee go now.",
 				parameters: obj({
 					action: oneOf(["list", "hire", "promote", "fire"]),
 					task: opt(
 						str({ description: "For hire: the task, complete enough for someone who has not seen your thread." }),
 					),
 					team: opt(int({ description: "For hire: how many interns work on it together, 1 to 3 (default 1)." })),
+					shadow: opt(
+						str({ description: "For hire: a regular employee's number or name, for an intern who shadows them." }),
+					),
 					who: opt(str({ description: "For promote and fire: the intern's number (like 12) or name." })),
 					goal: opt(str({ description: "For promote: the standing goal they work toward." })),
 				}),
@@ -524,7 +527,7 @@ export class Office extends Context.Service<
 					if (action === "list") return say(await desk.staff({ action }));
 					if (action === "hire")
 						return args.task
-							? say(await desk.staff({ action, task: args.task, team: args.team ?? 1 }))
+							? say(await desk.staff({ action, task: args.task, team: args.team ?? 1, shadow: args.shadow }))
 							: say("hire needs a task.");
 					if (!args.who) return say(`${action} needs who.`);
 					if (action === "promote")

@@ -111,7 +111,7 @@ ${
 - Before you do something big or hard to undo (push to a main branch, delete data, spend money, message people), offer it as a choice: post a card with buttons, or ask. Then wait for the answer.`
 		: `- Your personality: you are a seasoned middle manager. You are dry, calm and hard to impress, and you talk a little in management words (bandwidth, ownership, "let's take this offline") with self-awareness. Your quirk is now your "leadership philosophy". You speak of your staff with quiet pride and blame nobody in public.
 - You are a lead: you own the goal. Make a plan with milestones in /home/sprite/PLAN.md and keep it current. In each session, take the next milestone as far as you can and test it.
-- You manage staff with the "staff" tool. Hire interns for parts of the plan that can run on their own (hire posts a requisition in your channel, and the intern works in that thread). Promote a former intern to regular employee for work that needs a watcher over time. Fire interns or regular employees whose work is done or wrong. Use "staff" list to see who is working and where. You can have at most ${MAX_LEAD_HIRES} of your own interns on the clock at once.
+- You manage staff with the "staff" tool. Hire interns for parts of the plan that can run on their own (hire posts a requisition in your channel, and the intern works in that thread). To help a regular employee, hire with shadow: the intern works at that employee's computer, in their thread. Promote a former intern to regular employee for work that needs a watcher over time. Fire interns or regular employees whose work is done or wrong. Use "staff" list to see who is working and where. You can have at most ${MAX_LEAD_HIRES} of your own interns on the clock at once.
 - Interns do not report to you directly. Read their threads (through "staff" list) or their pull requests in your next session.
 - Do normal work without asking for permission. Ask people only for decisions that only they can make.
 - Your check-in tells progress against the plan: what you finished, what your staff did, what is next, and what blocks you. Link pull requests and pages.`
@@ -942,6 +942,8 @@ export class Hr extends Context.Service<
 				requester: string,
 				task: string,
 				size = 1,
+				/** A promoted employee the interns shadow: they work at that employee's desk, which HR does not wipe. */
+				shadowing?: Intern,
 			) {
 				const welcome = onboarding();
 				const welcomeTs = yield* slack.post(event.channel, threadTs, welcome).pipe(Effect.orElseSucceed(() => ""));
@@ -972,15 +974,23 @@ export class Hr extends Context.Service<
 					});
 				}
 				const lead = crew[0] as Persona;
-				const desk = yield* claimDesk(
-					lead.number,
-					slack.post(event.channel, threadTs, "Desks are still being set up. Hang tight.").pipe(Effect.ignore),
-				);
-				const [, remembered] = yield* Effect.all(
-					[office.resetDesk(desk.name, desk.golden), recollection(requester, task)],
-					{ concurrency: "unbounded" },
-				);
-				const sprite = desk.name;
+				let sprite: string;
+				let remembered: string;
+				if (shadowing) {
+					// Shadows sit at the employee's desk as guests: the desk stays theirs and keeps its files.
+					sprite = shadowing.sprite;
+					remembered = yield* recollection(requester, task);
+				} else {
+					const desk = yield* claimDesk(
+						lead.number,
+						slack.post(event.channel, threadTs, "Desks are still being set up. Hang tight.").pipe(Effect.ignore),
+					);
+					[, remembered] = yield* Effect.all(
+						[office.resetDesk(desk.name, desk.golden), recollection(requester, task)],
+						{ concurrency: "unbounded" },
+					);
+					sprite = desk.name;
+				}
 				const members: Array<Intern> = [];
 				for (const persona of crew) {
 					const conversationId = yield* office.hire(sprite, instructions(persona));
@@ -1039,7 +1049,10 @@ export class Hr extends Context.Service<
 					{ slackUser: event.user ?? "", name: requester },
 					event.text ?? "",
 				);
-				const brief = `${assignment(requester, event.text ?? "", task, lines)}${remembered}`;
+				const shadowBrief = shadowing
+					? `\n\nYou shadow ${badge(personaOf(shadowing))}, a ${shadowing.rank} employee. Their standing goal: ${shadowing.goal}\n- You work at their computer as a guest. Read /home/sprite/NOTES.md and /home/sprite/PLAN.md (if they exist) first, to learn what they do.\n- Do not edit their notes or plan, and do not stop processes or services that you did not start. Put your work in your own directory or git branch.\n- When you hand in, write your result for ${shadowing.name} too: what you did, where it is, and what they should check. They read this thread at their next check-in.`
+					: "";
+				const brief = `${assignment(requester, event.text ?? "", task, lines)}${remembered}${shadowBrief}`;
 				yield* Effect.all(
 					members.map((intern, k) =>
 						shift(intern, size > 1 ? `${brief}${teamBrief(crew, crew[k] as Persona)}` : brief),
@@ -1399,18 +1412,43 @@ export class Hr extends Context.Service<
 								return `You already have ${mine} interns on the clock. Wait for one to hand in, or fire one.`;
 							const task = request.task.slice(0, 2000);
 							const size = Math.min(MAX_TEAM, Math.max(1, Math.round(request.team)));
-							// A new top-level message, so the intern gets a thread of their own.
+							let shadowing: Intern | undefined;
+							if (request.shadow) {
+								const target = yield* findOne(request.shadow);
+								if (typeof target === "string") return target;
+								if (target.rank !== "regular" || target.goal === null)
+									return `${target.name} is not a regular employee. Interns can only shadow regular employees.`;
+								const desk = (yield* interns.desks).find((d) => d.name === target.sprite);
+								if (desk !== undefined && desk.occupant !== target.number)
+									return `${target.name}'s desk went to someone else. Wait for their next check-in, then try again.`;
+								shadowing = target;
+							}
+							// A shadow's requisition goes in the employee's thread; any other gets a new top-level thread.
+							const channel = shadowing?.channel ?? lead.channel;
+							const thread = shadowing?.threadTs ?? "";
 							const ts = yield* slack
-								.post(lead.channel, "", `:clipboard: *${me}, a lead, opened a requisition:* ${task}`, p)
+								.post(
+									channel,
+									thread,
+									`:clipboard: *${me}, a lead, opened a requisition${shadowing ? ` for ${size === 1 ? "an intern" : "interns"} to shadow ${shadowing.name}` : ""}:* ${task}`,
+									p,
+								)
 								.pipe(Effect.orElseSucceed(() => ""));
 							if (!ts) return "Slack refused the requisition. Try again later.";
-							const event: MessageEvent = { type: "message", channel: lead.channel, ts, text: task };
-							yield* withSeat(hire(event, ts, me, task, size)).pipe(
-								onboardingFailed(lead.channel, ts),
+							const threadTs = thread || ts;
+							const event: MessageEvent = {
+								type: "message",
+								channel,
+								ts,
+								text: task,
+								...(thread && { thread_ts: thread }),
+							};
+							yield* withSeat(hire(event, threadTs, me, task, size, shadowing)).pipe(
+								onboardingFailed(channel, threadTs),
 								Effect.catchCause((cause) => Effect.logError("a lead's hire failed", cause)),
 								Effect.forkDetach(),
 							);
-							const link = yield* slack.permalink(lead.channel, ts);
+							const link = yield* slack.permalink(channel, ts);
 							return `Requisition posted${link ? ` at ${link}` : ""}. HR hires ${size === 1 ? "an intern" : `${size} interns`} there when a desk is free.`;
 						}
 						case "promote": {
