@@ -117,33 +117,22 @@ export const withSpan = async <A>(
 	}
 };
 
-/** Run one Effect inside a span. The span follows the Effect's success or failure. */
+/**
+ * Run one Effect inside a span. Effect's own tracer makes the span, so the span nests in the caller's and the automatic
+ * instrumentation joins it. main.ts provides OtelTracer.layerGlobal, which backs it with the SDK above.
+ */
 export const traced = <A, E, R>(
 	name: string,
 	attributes: Attributes,
 	effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> =>
-	Effect.acquireUseRelease(
-		Effect.sync(() => {
-			const span = tracer.startSpan(name, { attributes }, context.active());
-			return { span, started: Date.now() };
-		}),
-		({ span }) =>
-			effect.pipe(
-				Effect.tap(() => Effect.sync(() => span.setStatus({ code: SpanStatusCode.OK }))),
-				Effect.tapError((e) =>
-					Effect.sync(() => {
-						span.recordException(describe(e));
-						span.setStatus({ code: SpanStatusCode.ERROR, message: describe(e) });
-					}),
-				),
-			),
-		({ span, started }) =>
-			Effect.sync(() => {
-				observe(name, Date.now() - started, attributes);
-				span.end();
-			}),
-	);
+	Effect.suspend(() => {
+		const started = Date.now();
+		return effect.pipe(
+			Effect.withSpan(name, { attributes: attributes as Record<string, unknown> }),
+			Effect.onExit(() => Effect.sync(() => observe(name, Date.now() - started, attributes))),
+		);
+	});
 
 /** Add a note to the span that is running now, when there is one. */
 export const annotate = (attributes: Attributes): void => {

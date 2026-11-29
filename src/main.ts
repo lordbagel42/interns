@@ -1,5 +1,6 @@
 import "./telemetry.ts";
 import { createServer } from "node:http";
+import { OtelTracer } from "@effect/opentelemetry";
 import { NodeHttpServer, NodeRuntime } from "@effect/platform-node";
 import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
@@ -44,6 +45,7 @@ const Telemetry = Layer.effectDiscard(Effect.addFinalizer(() => Effect.promise(s
 Layer.unwrap(Server).pipe(
 	Layer.merge(Recover),
 	Layer.provide(App),
+	Layer.provide(OtelTracer.layerGlobal),
 	Layer.provide(Telemetry),
 	Layer.launch,
 	NodeRuntime.runMain,
