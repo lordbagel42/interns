@@ -187,8 +187,12 @@ const pushOne = async (line) => {
 		.filter(Boolean);
 	if (missing.length > 50) return `error ${dst} ${missing.length} new commits is too many to send through the API`;
 	for (const commit of missing) await upload(commit);
-	if (remoteRefs.has(dst)) await api("PATCH", `${R}/git/${dst}`, { sha, force });
-	else await api("POST", `${R}/git/refs`, { ref: dst, sha });
+	// GitHub answers 404 when a ref would bring workflow files the fork lacks and the connector has no workflow scope.
+	const ref = remoteRefs.has(dst)
+		? await api("PATCH", `${R}/git/${dst}`, { sha, force }, { allow404: true })
+		: await api("POST", `${R}/git/refs`, { ref: dst, sha }, { allow404: true });
+	if (!ref)
+		return `error ${dst} GitHub refused the branch (404). ${git("ls-tree", "-r", "--name-only", sha, ".github/workflows").trim() ? `Your branch carries .github/workflows files that ${target.full} doesn't have yet, and the GitHub connection may not change workflows, so no branch based on this commit can be pushed. Don't retry: hand in a patch (git format-patch) with share_file and report it with report_issue.` : "Report it with report_issue."}`;
 	const branch = dst.slice("refs/heads/".length);
 	say(`pushed ${missing.length} commit(s) to https://github.com/${target.full}/tree/${branch}`);
 	if (target.upstream)
