@@ -78,7 +78,6 @@ export class Interns extends Context.Service<
 		Interns,
 		Effect.gen(function* () {
 			const sql = yield* SqlClient.SqlClient;
-			const { internNumberOffset } = yield* AppConfig;
 			const rows = (query: Effect.Effect<ReadonlyArray<unknown>, unknown>) =>
 				query.pipe(Effect.flatMap(decodeRows), Effect.orDie);
 			const one = (query: Effect.Effect<ReadonlyArray<unknown>, unknown>) =>
@@ -88,7 +87,7 @@ export class Interns extends Context.Service<
 				nextNumber: sql<{
 					n: number | null;
 				}>`SELECT MAX(number) AS n FROM interns`.pipe(
-					Effect.map(([row]) => (row?.n ?? internNumberOffset) + 1),
+					Effect.map(([row]) => (row?.n ?? 0) + 1),
 					Effect.orDie,
 				),
 				insert: (intern) => sql`INSERT INTO interns ${sql.insert(intern)}`.pipe(Effect.asVoid, Effect.orDie),
@@ -161,6 +160,16 @@ const Migrations = SqliteMigrator.layer({
 		"0003_desks": Effect.gen(function* () {
 			const sql = yield* SqlClient.SqlClient;
 			yield* sql`CREATE TABLE desks (name TEXT PRIMARY KEY, golden TEXT NOT NULL, occupant INTEGER)`;
+		}),
+		// Numbers used to start at 4,817; renumber everyone from 1 in hiring order.
+		"0004_number_from_one": Effect.gen(function* () {
+			const sql = yield* SqlClient.SqlClient;
+			yield* sql`CREATE TEMP TABLE renumber AS SELECT number AS old, ROW_NUMBER() OVER (ORDER BY number) AS new FROM interns`;
+			yield* sql`UPDATE desks SET occupant = (SELECT new FROM renumber WHERE old = occupant) WHERE occupant IS NOT NULL`;
+			// Through negatives, so no new number collides with an old one mid-update.
+			yield* sql`UPDATE interns SET number = -(SELECT new FROM renumber WHERE old = number)`;
+			yield* sql`UPDATE interns SET number = -number`;
+			yield* sql`DROP TABLE renumber`;
 		}),
 	}),
 });

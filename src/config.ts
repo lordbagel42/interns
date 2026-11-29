@@ -20,8 +20,6 @@ export class AppConfig extends Context.Service<
 		/** Always "auto": Nexus picks the model. */
 		readonly llmModel: string;
 		readonly maxInterns: number;
-		/** Intern numbers start here, so the first hire is not "Intern #1". */
-		readonly internNumberOffset: number;
 		/** Amp webhook that interns' bug reports go to; reports are refused without it. */
 		readonly feedbackUrl: Option.Option<Redacted.Redacted>;
 	}
@@ -47,7 +45,6 @@ export const AppConfigLive = Layer.effect(
 			llmModel: yield* Config.String("LLM_MODEL").pipe(Config.withDefault("auto")),
 			// Matches the Sprites Free plan's 3 Sprites, so working interns alone never fill every desk.
 			maxInterns: yield* Config.Int("MAX_INTERNS").pipe(Config.withDefault(3)),
-			internNumberOffset: yield* Config.Int("INTERN_NUMBER_OFFSET").pipe(Config.withDefault(4816)),
 			feedbackUrl: yield* Config.option(Config.Redacted("INTERN_FEEDBACK_URL")),
 		};
 	}),
