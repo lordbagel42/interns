@@ -18,6 +18,7 @@ import { Context, Effect, Layer, Redacted, Schema } from "effect";
 import { AppConfig } from "./config.ts";
 import { Llm, PROVIDER } from "./llm.ts";
 import type { Mood } from "./persona.ts";
+import { type Step, toSteps } from "./timeline.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -82,6 +83,8 @@ export class Office extends Context.Service<
 		retire(sprite: string): Effect.Effect<void, OfficeError>;
 		/** Runs one task to the end. `desk` receives the intern's status lines and hand-in. */
 		work(conversationId: number, input: string, desk: Desk): Effect.Effect<RunOutcome, OfficeError>;
+		/** Everything the intern has been told, thought, said and run, oldest first. */
+		timeline(conversationId: number): Effect.Effect<ReadonlyArray<Step>, OfficeError>;
 		/** Stops whatever the intern is doing; its running task ends as aborted. */
 		abort(conversationId: number): Effect.Effect<void, OfficeError>;
 		/** Adds a message to a running task; false when the intern is idle. */
@@ -270,6 +273,22 @@ export class Office extends Context.Service<
 							reason: settled.status === "done" ? undefined : String((settled as { reason?: unknown }).reason ?? ""),
 						};
 					}).pipe(Effect.ensuring(Effect.sync(() => desks.delete(conversationId)))),
+				timeline: (conversationId) =>
+					conversation(conversationId).pipe(
+						Effect.flatMap((c) =>
+							op("timeline", async () => {
+								// Pages come newest first; a shift is a few hundred entries at most.
+								const newestFirst = [];
+								let cursor: Parameters<typeof c.entries>[2];
+								do {
+									const page = await c.entries({}, 200, cursor, context);
+									newestFirst.push(...page.items);
+									cursor = page.next;
+								} while (cursor !== undefined && newestFirst.length < 2000);
+								return toSteps(newestFirst.reverse());
+							}),
+						),
+					),
 				abort: (conversationId) =>
 					conversation(conversationId).pipe(Effect.flatMap((c) => op("abort", () => c.abort(context)))),
 				steer: (conversationId, text) =>

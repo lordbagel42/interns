@@ -1,9 +1,12 @@
-import { Effect, Layer, Schema } from "effect";
+import { readFileSync } from "node:fs";
+import { Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { AppConfig } from "./config.ts";
 import { Interns } from "./db.ts";
 import { Hr } from "./hr.ts";
+import { Office } from "./office.ts";
 import { Envelope, MessageEvent } from "./slack.ts";
+import { toolTitle } from "./timeline.ts";
 
 const decodeEnvelope = Schema.decodeUnknownEffect(Schema.fromJsonString(Envelope));
 const decodeMessage = Schema.decodeUnknownEffect(MessageEvent);
@@ -88,6 +91,33 @@ const wall = HttpRouter.add(
 	}),
 );
 
+const watchPage = readFileSync(new URL("./watch.html", import.meta.url), "utf8");
+
+/** An intern's read-only transcript. The URL's key is the only thing that grants access. */
+const watch = HttpRouter.add("GET", "/interns/:key", HttpServerResponse.html(watchPage));
+
+const transcript = HttpRouter.add(
+	"GET",
+	"/api/interns/:key",
+	Effect.gen(function* () {
+		const { key } = yield* HttpRouter.params;
+		const found = yield* (yield* Interns).byViewKey(key ?? "");
+		if (Option.isNone(found) || !key) return HttpServerResponse.empty({ status: 404 });
+		const i = found.value;
+		const steps = yield* (yield* Office).timeline(i.conversationId).pipe(Effect.orElseSucceed(() => []));
+		return yield* HttpServerResponse.json({
+			intern: {
+				number: i.number,
+				name: i.name,
+				school: i.school,
+				status: i.status,
+				jobTitle: i.jobTitle,
+			},
+			steps: steps.map((s) => (s.kind === "tool" ? { ...s, title: toolTitle(s.name, s.args) } : s)),
+		});
+	}),
+);
+
 const health = HttpRouter.add("GET", "/healthz", HttpServerResponse.text("ok"));
 
-export const Routes = Layer.mergeAll(slackEvents, slackInteractivity, wall, health);
+export const Routes = Layer.mergeAll(slackEvents, slackInteractivity, wall, watch, transcript, health);

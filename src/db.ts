@@ -28,6 +28,8 @@ export const Intern = Schema.Struct({
 	rehires: Schema.Int,
 	/** The network policy the Sprite had before its badge was revoked, as JSON. */
 	networkPolicy: Schema.NullOr(Schema.String),
+	/** Secret part of the intern's read-only transcript URL. */
+	viewKey: Schema.String,
 });
 export type Intern = typeof Intern.Type;
 
@@ -49,6 +51,7 @@ export class Interns extends Context.Service<
 		byNumber(number: number): Effect.Effect<Option.Option<Intern>>;
 		/** The newest intern hired into a Slack thread. */
 		byThread(channel: string, threadTs: string): Effect.Effect<Option.Option<Intern>>;
+		byViewKey(key: string): Effect.Effect<Option.Option<Intern>>;
 		byName(name: string): Effect.Effect<ReadonlyArray<Intern>>;
 		readonly working: Effect.Effect<ReadonlyArray<Intern>>;
 		/** The intern fired longest ago who still has a Sprite: the first to go when a desk is needed. */
@@ -82,6 +85,7 @@ export class Interns extends Context.Service<
 					one(
 						sql`SELECT * FROM interns WHERE channel = ${channel} AND threadTs = ${threadTs} ORDER BY hiredAt DESC LIMIT 1`,
 					),
+				byViewKey: (key) => one(sql`SELECT * FROM interns WHERE viewKey = ${key}`),
 				byName: (name) => rows(sql`SELECT * FROM interns WHERE lower(name) = lower(${name}) ORDER BY hiredAt DESC`),
 				working: rows(sql`SELECT * FROM interns WHERE status = 'working'`),
 				oldestFired: one(sql`SELECT * FROM interns WHERE status = 'fired' ORDER BY firedAt ASC LIMIT 1`),
@@ -127,6 +131,12 @@ const Migrations = SqliteMigrator.layer({
 			`;
 			yield* sql`CREATE INDEX interns_thread ON interns (channel, threadTs)`;
 			yield* sql`CREATE TABLE slack_events (id TEXT PRIMARY KEY, at INTEGER NOT NULL)`;
+		}),
+		"0002_view_keys": Effect.gen(function* () {
+			const sql = yield* SqlClient.SqlClient;
+			yield* sql`ALTER TABLE interns ADD COLUMN viewKey TEXT NOT NULL DEFAULT ''`;
+			yield* sql`UPDATE interns SET viewKey = lower(hex(randomblob(16)))`;
+			yield* sql`CREATE UNIQUE INDEX interns_view_key ON interns (viewKey)`;
 		}),
 	}),
 });

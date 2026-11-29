@@ -271,6 +271,7 @@ export class Hr extends Context.Service<
 					tenureMs: 0,
 					rehires: 0,
 					networkPolicy: null,
+					viewKey: randomUUID().replaceAll("-", ""),
 				};
 				yield* interns.insert(intern);
 				yield* Effect.logInfo(`hired ${badge(persona)} in ${sprite}`);

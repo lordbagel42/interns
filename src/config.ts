@@ -6,6 +6,8 @@ export class AppConfig extends Context.Service<
 	AppConfig,
 	{
 		readonly port: number;
+		/** Where people reach the front desk, for links in Slack. */
+		readonly publicUrl: string;
 		readonly dataDir: string;
 		readonly spritesToken: Redacted.Redacted;
 		readonly slackToken: Redacted.Redacted;
@@ -30,6 +32,7 @@ export const AppConfigLive = Layer.effect(
 		mkdirSync(dataDir, { recursive: true });
 		return {
 			port: yield* Config.Port("PORT").pipe(Config.withDefault(8080)),
+			publicUrl: yield* Config.String("PUBLIC_URL").pipe(Config.withDefault("https://intern-front-desk.fly.dev")),
 			dataDir,
 			spritesToken: yield* Config.Redacted("SPRITES_TOKEN"),
 			slackToken: yield* Config.Redacted("SLACK_BOT_TOKEN"),
