@@ -5,7 +5,7 @@ import { AppConfig } from "./config.ts";
 import { Interns } from "./db.ts";
 import { Hr } from "./hr.ts";
 import { Office } from "./office.ts";
-import { Envelope, MessageEvent } from "./slack.ts";
+import { Envelope, MessageEvent, Slack } from "./slack.ts";
 import { toolTitle } from "./timeline.ts";
 
 const decodeEnvelope = Schema.decodeUnknownEffect(Schema.fromJsonString(Envelope));
@@ -35,15 +35,20 @@ const slackEvents = HttpRouter.add(
 	),
 );
 
-const BlockAction = Schema.Struct({
-	type: Schema.Literal("block_actions"),
+const Interaction = Schema.Struct({
+	type: Schema.Literals(["block_actions", "view_submission"]),
 	api_app_id: Schema.String,
 	user: Schema.Struct({ id: Schema.String }),
-	actions: Schema.Array(Schema.Struct({ action_id: Schema.String, value: Schema.optional(Schema.String) })),
+	actions: Schema.optional(
+		Schema.Array(Schema.Struct({ action_id: Schema.String, value: Schema.optional(Schema.String) })),
+	),
 });
-const decodeAction = Schema.decodeUnknownEffect(Schema.fromJsonString(BlockAction));
+const decodeInteraction = Schema.decodeUnknownEffect(Interaction);
 
-/** Slack interactivity: button clicks arrive as a form with one `payload` field. */
+/**
+ * Slack interactivity: clicks and form submits arrive as a form with one `payload` field. "Let go" buttons go to HR;
+ * everything else is an intern's OpenUI card, which re-renders in the background so Slack gets its answer in time.
+ */
 const slackInteractivity = HttpRouter.add(
 	"POST",
 	"/slack/interactivity",
@@ -51,13 +56,14 @@ const slackInteractivity = HttpRouter.add(
 		const request = yield* HttpServerRequest.HttpServerRequest;
 		const { slackAppId } = yield* AppConfig;
 		const hr = yield* Hr;
-		const action = yield* decodeAction(new URLSearchParams(yield* request.text).get("payload") ?? "");
-		if (action.api_app_id !== slackAppId) return HttpServerResponse.empty({ status: 403 });
-		for (const a of action.actions) {
-			const [nonce, number] = (a.value ?? "").split(":");
-			if (a.action_id === "let_go" && nonce && number)
-				yield* hr.letGo({ nonce, number: Number(number), userId: action.user.id });
-		}
+		const slack = yield* Slack;
+		const payload: unknown = JSON.parse(new URLSearchParams(yield* request.text).get("payload") ?? "");
+		const interaction = yield* decodeInteraction(payload);
+		if (interaction.api_app_id !== slackAppId) return HttpServerResponse.empty({ status: 403 });
+		const letGo = interaction.actions?.find((a) => a.action_id === "let_go");
+		const [nonce, number] = (letGo?.value ?? "").split(":");
+		if (letGo && nonce && number) yield* hr.letGo({ nonce, number: Number(number), userId: interaction.user.id });
+		else yield* slack.interact(payload).pipe(Effect.forkDetach());
 		return HttpServerResponse.empty();
 	}).pipe(
 		Effect.catchCause((cause) =>

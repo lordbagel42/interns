@@ -1,5 +1,9 @@
+import type { MessageRef, MessageStore } from "@openuidev/channels";
+import { createSlackUI, library } from "@openuidev/channels/slack";
+import { createParser } from "@openuidev/lang-core";
 import { type KnownBlock, WebClient } from "@slack/web-api";
 import { Context, Effect, Layer, Redacted, Schema } from "effect";
+import { SqlClient } from "effect/sql";
 import { AppConfig } from "./config.ts";
 import { badge, type Persona } from "./persona.ts";
 
@@ -78,12 +82,20 @@ export class Slack extends Context.Service<
 			data: Uint8Array,
 			comment: string,
 		): Effect.Effect<void, SlackError>;
+		/**
+		 * Posts an interactive OpenUI card, compiled from an OpenUI Lang program to Block Kit, as an intern. Fails with the
+		 * program's errors, without posting, when it doesn't parse.
+		 */
+		card(channel: string, threadTs: string, program: string, persona: Persona): Effect.Effect<string, SlackError>;
+		/** A click, input change or form submit on a card: re-renders it in place. Ignores anything that isn't a card's. */
+		interact(payload: unknown): Effect.Effect<void>;
 	}
 >()("interns/Slack") {
 	static readonly layer = Layer.effect(
 		Slack,
 		Effect.gen(function* () {
 			const { slackToken } = yield* AppConfig;
+			const sql = yield* SqlClient.SqlClient;
 			const web = new WebClient(Redacted.value(slackToken), {
 				// The default retries for half an hour; a stuck call should fail fast and show up in the logs.
 				retryConfig: { retries: 2, maxRetryTime: 10_000 },
@@ -139,6 +151,25 @@ export class Slack extends Context.Service<
 				persona
 					? { username: badge(persona), icon_emoji: `:${persona.emoji}:` }
 					: { username: "Intern HR", icon_emoji: ":card_index_dividers:" };
+
+			// OpenUI cards: the program and $state of each card live in SQLite, and every click re-runs the program with no
+			// model call. Cards have no Query()/Mutation() tools, so a click can only change what the card shows.
+			const cardId = (ref: MessageRef) => `${ref.conversationId}:${ref.messageId}`;
+			const store: MessageStore = {
+				get: (ref) =>
+					Effect.runPromise(
+						sql<{ source: string; state: string }>`SELECT source, state FROM cards WHERE id = ${cardId(ref)}`.pipe(
+							Effect.map(([row]) => row && { source: row.source, state: JSON.parse(row.state) }),
+						),
+					),
+				save: (ref, { source, state }) =>
+					Effect.runPromise(
+						sql`INSERT INTO cards (id, source, state) VALUES (${cardId(ref)}, ${source}, ${JSON.stringify(state)})
+							ON CONFLICT (id) DO UPDATE SET state = excluded.state`.pipe(Effect.asVoid),
+					),
+			};
+			const ui = createSlackUI({ store });
+			const parser = createParser(library.toJSONSchema(), library.root ?? "Root");
 
 			return Slack.of({
 				botUserId,
@@ -231,6 +262,45 @@ export class Slack extends Context.Service<
 					call("chat.getPermalink", () => web.chat.getPermalink({ channel, message_ts: ts })).pipe(
 						Effect.map((r) => r.permalink),
 						Effect.orElseSucceed(() => undefined),
+					),
+				card: (channel, threadTs, fenced, persona) =>
+					Effect.gen(function* () {
+						const program = fenced.trim().replace(/^```[\w-]*\n([\s\S]*?)\n```$/, "$1");
+						const parsed = parser.parse(program);
+						const errors = parsed.meta.errors.filter((e) => e.severity !== "warning");
+						if (errors.length > 0 || !parsed.root)
+							return yield* new SlackError({
+								method: "card",
+								message: errors.map((e) => `${e.statementId ?? e.code}: ${e.message}`).join("\n") || "no root",
+							});
+						// The card posts in the intern's name, like everything else they say.
+						const client = {
+							chat: {
+								postMessage: (args: object) =>
+									web.chat.postMessage({ ...args, unfurl_links: false, ...as(persona) } as never),
+								update: (args: object) => web.chat.update(args as never),
+								delete: (args: object) => web.chat.delete(args as never),
+							},
+						};
+						const card = yield* call("card", () =>
+							ui.streamCard(
+								client,
+								{ channel, thread_ts: threadTs },
+								(async function* () {
+									yield program;
+								})(),
+							),
+						);
+						return card.ts;
+					}),
+				interact: (payload) =>
+					call("interact", () =>
+						(payload as { type?: string }).type === "view_submission"
+							? ui.handleViewSubmission(web, payload)
+							: ui.handleAction(web, payload),
+					).pipe(
+						Effect.tapError((e) => Effect.logWarning(`a card interaction failed: ${e.message}`)),
+						Effect.ignore,
 					),
 			});
 		}),

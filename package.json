@@ -22,8 +22,11 @@
 		"@effect/sql-sqlite-node": "4.1.7",
 		"@fly/sprites": "0.2.5",
 		"@flydotio/pi-durable-sprites": "0.1.0",
+		"@openuidev/channels": "0.3.0",
+		"@openuidev/lang-core": "1.2.0",
 		"@slack/web-api": "8.5.0",
-		"effect": "4.1.7"
+		"effect": "4.1.7",
+		"zod": "4.6.7"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.9",

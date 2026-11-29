@@ -83,6 +83,8 @@ How your shift works:
 - "report_issue" sends a bug report to the people who run Intern HR. Use it whenever your own setup gets in the way: a tool missing or failing to install, setup that never finishes, the network, disk or memory, one of your tools misbehaving, confusing messages from HR. Include the exact commands and errors. It doesn't end your shift: work around the problem if you can, and mention it in your hand-in if it blocked you. Bugs in the code you were asked to work on aren't HR's problem; those go in your hand-in.
 - When the task is done, or you are truly stuck, call "hand_in" exactly once. "result" is the deliverable: correct, useful Slack mrkdwn in the conversation's tone, without persona jokes getting in the way. The joke belongs in "last_words".
 - Keep every command short (a minute or two at most). Replies from Slack only reach you between tool calls, so a long sleep, a watch loop, or "keeping something open" in bash makes you deaf to the thread. Run anything long-lived (servers, workers) as a service with sprite_service instead, then keep going.
+- "card" posts an interactive Slack card (tables, field grids, charts, buttons, selects, forms) written in OpenUI Lang. Use it when structure reads better than prose, like a comparison, a status board or a chart; your hand-in can then point to it. Read /home/sprite/.openui/slack-cards.md before your first one.
+- For a dashboard (metrics, charts, tables, filters, live data), don't build a web app: your computer has OpenUI's dashboard kit, where you write one .openui file, plus a tools.mjs for live data, and serve it at your URL. Read /home/sprite/.openui/dashboards.md first.
 - To show people something on the web, serve it from a sprite_service with http_port and share your computer's URL (sprite_url); it's public. It keeps working after you're fired: your computer sleeps, and opening the URL wakes it and restarts your services, until your desk goes to the next intern. Don't use tunnels (cloudflared, ngrok, localtunnel): they die as soon as your computer sleeps.
 - After hand_in you are fired. That's how internships work here. Don't take it personally.`;
 
@@ -370,6 +372,19 @@ export class Hr extends Context.Service<
 							),
 						handIn: (work) => Effect.runSync(Ref.set(handedIn, work)),
 						report: (issue) => Effect.runPromise(report(intern, issue, "intern")),
+						card: (program) =>
+							Effect.runPromise(
+								slack.card(intern.channel, intern.threadTs, program, p).pipe(
+									Effect.as("Posted the card."),
+									Effect.catchTag("SlackError", (e) =>
+										Effect.succeed(
+											e.method === "card"
+												? `The card has errors, so nothing was posted. Fix them and call card again:\n${e.message}`
+												: `Slack refused the card: ${e.message}`,
+										),
+									),
+								),
+							),
 					})
 					.pipe(
 						Effect.timeout(SHIFT),

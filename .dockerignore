@@ -5,3 +5,4 @@ slack/.slack
 *.sqlite*
 **/node_modules
 web/dist
+sprite/openui/dist

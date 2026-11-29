@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
@@ -16,6 +16,7 @@ import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { obj, oneOf, str } from "@earendil-works/pi-schema";
 import { SpritesClient } from "@fly/sprites";
 import { createSpritesExtension, SpritesEnvPool } from "@flydotio/pi-durable-sprites";
+import { systemPrompt } from "@openuidev/channels/slack";
 import { Context, Effect, Layer, Redacted, Schema } from "effect";
 import { AppConfig } from "./config.ts";
 import { Llm, PROVIDER } from "./llm.ts";
@@ -37,6 +38,29 @@ export class NoDesk extends Schema.TaggedError<NoDesk>()("NoDesk", {
 /** Installs what a fresh Sprite lacks (Postgres, Redis, a headless browser, ...). Takes about four minutes. */
 const PROVISION = readFileSync(new URL("../sprite/provision.sh", import.meta.url), "utf8");
 
+/** Where a desk keeps its OpenUI files: the dashboard server and page, and the guides interns read. */
+const OPENUI_DIR = "/home/sprite/.openui";
+
+const CARD_GUIDE = `# Slack cards (OpenUI)
+
+The card tool posts an interactive card in your Slack thread: headers, field grids, tables, charts, buttons, selects and forms. When someone clicks a button or picks an option, the card updates in place on its own; you don't hear about clicks. Its program argument is OpenUI Lang, described below (written for a model whose whole reply is a card; for you, that reply is the program). Cards have no Query() or Mutation(): write the data into the program.
+
+---
+
+${systemPrompt}`;
+
+/**
+ * Files every desk gets on each reset, so a deploy updates them without setting desks up again: the OpenUI dashboard
+ * kit that `pnpm --dir sprite/openui build` writes, and the card guide. Without a build, desks get only the guide.
+ */
+const openuiFiles = (): Record<string, string> => {
+	const dist = new URL("../sprite/openui/dist/", import.meta.url);
+	const kit = existsSync(dist)
+		? Object.fromEntries(readdirSync(dist).map((name) => [name, readFileSync(new URL(name, dist), "utf8")]))
+		: {};
+	return { ...kit, "slack-cards.md": CARD_GUIDE };
+};
+
 const isSpriteLimit = (e: unknown) => /limited to \d+ sprites|sprite limit/i.test(String(e));
 
 export type HandIn = {
@@ -56,6 +80,8 @@ export type Desk = {
 	share(filename: string, data: Uint8Array, comment: string): Promise<void>;
 	/** Sends a bug report to the maintainers. Resolves to its ID, or undefined when it could not be sent. */
 	report(issue: Issue): Promise<string | undefined>;
+	/** Posts an OpenUI card in the thread. Resolves to what the intern hears back: posted, or the program's errors. */
+	card(program: string): Promise<string>;
 };
 
 /** A snapshot of a Sprite's health for bug reports; never fails the command, so partial output still arrives. */
@@ -243,10 +269,25 @@ export class Office extends Context.Service<
 				},
 			});
 
+			const card = defineTool({
+				name: "card",
+				description: `Post an interactive Slack card in the thread, written in OpenUI Lang: headers, field grids, tables, charts, buttons, selects and forms that update in place when people use them. Use it when structure beats prose (a comparison, a status board, a chart, choices to click through). Read ${OPENUI_DIR}/slack-cards.md before your first card. If the program has errors, nothing is posted and you get them back to fix.`,
+				parameters: obj({
+					program: str({ description: "The OpenUI Lang program, starting with root = Root([...])." }),
+				}),
+				execute: async (args, api) => {
+					const desk = desks.get(api.conversationId);
+					const text = desk ? await desk.card(args.program) : "Nobody is listening right now; keep working.";
+					return { output: [{ type: "text", text }] };
+				},
+			});
+
 			const registry = createRegistry();
 			registry.install(CodingTools);
 			registry.install(createSpritesExtension());
-			registry.install(defineExtension({ name: "intern", tools: [say, shareFile, handIn, reportIssue] }));
+			registry.install(defineExtension({ name: "intern", tools: [say, shareFile, handIn, reportIssue, card] }));
+			const openui = openuiFiles();
+			if (!openui["server.mjs"]) yield* Effect.logWarning("sprite/openui isn't built; desks get no dashboard kit");
 
 			const harness = yield* Effect.acquireRelease(
 				Effect.promise(async () =>
@@ -334,6 +375,16 @@ export class Office extends Context.Service<
 						// Desks set up before demos went public are still private.
 						await client.updateURLSettings(name, { auth: "public" });
 						await until(name, 90, "pg_isready", ["-q"]);
+						// The OpenUI files come from this deploy rather than the checkpoint, so every desk has the current ones.
+						await client.sprite(name).execFileHTTP(
+							"node",
+							[
+								"-e",
+								`const fs = require("fs"); fs.mkdirSync(${JSON.stringify(OPENUI_DIR)}, { recursive: true });
+for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) fs.writeFileSync(${JSON.stringify(OPENUI_DIR)} + "/" + n, t);`,
+							],
+							{ input: JSON.stringify(openui) },
+						);
 					}),
 				destroy: (name) =>
 					op("destroy", async () => {

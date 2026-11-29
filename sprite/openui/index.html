@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="theme-color" content="#141414" />
+		<title>Dashboard</title>
+		<style>
+			html,
+			body {
+				margin: 0;
+				background: #141414;
+				color: #fafafa;
+				color-scheme: dark;
+				font-family: ui-sans-serif, system-ui, sans-serif;
+			}
+			.note {
+				padding: 2rem;
+				opacity: 0.6;
+			}
+			.errors {
+				position: fixed;
+				inset: auto 1rem 1rem;
+				margin: 0;
+				padding: 0.75rem 1rem 0.75rem 2rem;
+				max-height: 30vh;
+				overflow: auto;
+				background: #2a1215;
+				border: 1px solid #7f1d1d;
+				border-radius: 8px;
+				font: 12px/1.5 ui-monospace, monospace;
+			}
+		</style>
+	</head>
+	<body>
+		<div id="root"></div>
+		<script type="module" src="/src/main.tsx"></script>
+	</body>
+</html>

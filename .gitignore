@@ -4,3 +4,4 @@ node_modules/
 .env
 slack/.slack/cache/
 web/dist/
+sprite/openui/dist/

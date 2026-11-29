@@ -171,6 +171,11 @@ const Migrations = SqliteMigrator.layer({
 			yield* sql`UPDATE interns SET number = -number`;
 			yield* sql`DROP TABLE renumber`;
 		}),
+		"0005_cards": Effect.gen(function* () {
+			const sql = yield* SqlClient.SqlClient;
+			// Each OpenUI card's program and $state, by "channel:ts", so its buttons keep working across restarts.
+			yield* sql`CREATE TABLE cards (id TEXT PRIMARY KEY, source TEXT NOT NULL, state TEXT NOT NULL)`;
+		}),
 	}),
 });
 
