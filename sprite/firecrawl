@@ -1,0 +1,39 @@
+#!/bin/sh
+# firecrawl: read the web through the Firecrawl connector on the Sprites API gateway. Needs no token.
+# Usage: firecrawl scrape URL            the page as markdown
+#        firecrawl search QUERY [-n 5]   web results: title, URL and description
+#        firecrawl map URL [-n 50]       the URLs on a site
+#        firecrawl raw PATH JSON         any Firecrawl v2 endpoint, e.g. firecrawl raw /v2/crawl '{"url":"..."}'
+set -eu
+usage() { sed -n '3,6p' "$0" | sed 's/^# //' >&2; exit 2; }
+[ $# -ge 2 ] || usage
+cmd=$1; shift
+base=$(curl -fsS -m 15 https://api.sprites.dev/v1/gateway/list |
+	python3 -c 'import json,sys
+print(next((c["gateway_base_url"] for c in json.load(sys.stdin).get("connections",[]) if c.get("provider")=="firecrawl"),""))')
+[ -n "$base" ] || { echo "firecrawl: no Firecrawl connection on this computer's gateway" >&2; exit 1; }
+post() { curl -fsS -m 120 -X POST "$base$1" -H "Content-Type: application/json" -d "$2"; }
+json() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"; }
+case "$cmd" in
+scrape)
+	post /v2/scrape "{\"url\":$(json "$1"),\"formats\":[\"markdown\"],\"onlyMainContent\":true}" |
+		python3 -c 'import json,sys
+d=json.load(sys.stdin).get("data") or {}
+m=d.get("metadata") or {}
+print("# "+(m.get("title") or "")+"\n"+(m.get("sourceURL") or "")+"\n")
+print(d.get("markdown") or "(no content)")' ;;
+search)
+	q=$1; n=5; [ "${2:-}" = "-n" ] && n=${3:-5}
+	post /v2/search "{\"query\":$(json "$q"),\"limit\":$n}" |
+		python3 -c 'import json,sys
+for r in (json.load(sys.stdin).get("data") or {}).get("web") or []:
+    print("- "+(r.get("title") or "")+"\n  "+r.get("url","")+"\n  "+(r.get("description") or ""))' ;;
+map)
+	u=$1; n=50; [ "${2:-}" = "-n" ] && n=${3:-50}
+	post /v2/map "{\"url\":$(json "$u"),\"limit\":$n}" |
+		python3 -c 'import json,sys
+for l in json.load(sys.stdin).get("links") or []:
+    print(l if isinstance(l,str) else l.get("url",""))' ;;
+raw) post "$1" "$2"; echo ;;
+*) usage ;;
+esac

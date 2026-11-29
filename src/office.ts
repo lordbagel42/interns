@@ -57,6 +57,9 @@ const openuiFiles = (): Record<string, string> => {
 	return { ...kit, "slack-cards.md": CARD_GUIDE };
 };
 
+/** The firecrawl command, installed on each reset like the OpenUI files, so a deploy updates it on every desk. */
+const FIRECRAWL = readFileSync(new URL("../sprite/firecrawl", import.meta.url), "utf8");
+
 const isSpriteLimit = (e: unknown) => /limited to \d+ sprites|sprite limit/i.test(String(e));
 
 export type HandIn = {
@@ -321,6 +324,13 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) fs.
 							],
 							{ input: JSON.stringify(openui) },
 						);
+						await client
+							.sprite(name)
+							.execFileHTTP(
+								"bash",
+								["-c", "sudo tee /usr/local/bin/firecrawl >/dev/null && sudo chmod +x /usr/local/bin/firecrawl"],
+								{ input: FIRECRAWL },
+							);
 					}),
 				destroy: (name) =>
 					op("destroy", async () => {
