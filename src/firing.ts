@@ -1,4 +1,4 @@
-import { Effect, Option } from "effect";
+import { Effect, Option, Queue } from "effect";
 import { type Intern, Interns, personaOf } from "./db.ts";
 import { Memory } from "./memory.ts";
 import { type HandIn, Office, type RunOutcome } from "./office.ts";
@@ -14,13 +14,15 @@ export const makeFiring = (hr: {
 	readonly roster: (mate: Intern, line: string) => Effect.Effect<void>;
 	/** Gets the fired intern's exit report to the maintainers; `ending` says how the shift ended. */
 	readonly exitInterview: (intern: Intern, ending: string) => Effect.Effect<void>;
+	/** Interns who handed in and wait for replies, by number. */
+	readonly lingering: ReadonlyMap<number, Queue.Queue<string>>;
 }) =>
 	Effect.gen(function* () {
 		const interns = yield* Interns;
 		const memory = yield* Memory;
 		const office = yield* Office;
 		const slack = yield* Slack;
-		const { laidOff, roster, exitInterview } = hr;
+		const { laidOff, roster, exitInterview, lingering } = hr;
 
 		/** Posts the result, the firing, the last words, and freezes the Sprite. */
 		const fire = Effect.fn("Hr.fire")(function* (
@@ -53,8 +55,16 @@ export const makeFiring = (hr: {
 			if (isTeammate(intern)) {
 				// The coordinator gets the result and posts the team's deliverable; the thread gets one roster line.
 				const coordinator = Option.getOrUndefined(yield* interns.byNumber(intern.team as number));
-				if (coordinator?.status === "working" && result.trim())
-					yield* office.steer(coordinator.conversationId, `[Team] ${p.name} handed in: ${result.slice(0, 2000)}`);
+				const note = `[Team] ${p.name} handed in: ${result.slice(0, 2000)}`;
+				const mailbox = coordinator && lingering.get(coordinator.number);
+				// A lead who already handed in is waiting for the team: this puts them back to work to combine it.
+				if (mailbox && result.trim())
+					yield* Queue.offer(
+						mailbox,
+						`${note}\nYou're still here: fold it into the team's result, then call hand_in again.`,
+					);
+				else if (coordinator?.status === "working" && result.trim())
+					yield* office.steer(coordinator.conversationId, note);
 				yield* roster(intern, `:no_entry: ${badge(p)} is done. _${lastWords}_`);
 			} else if (!resultPosted && result.trim() && !relayedText.has(result)) {
 				yield* slack.post(intern.channel, intern.threadTs, result, p).pipe(Effect.ignore);

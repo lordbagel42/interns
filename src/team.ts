@@ -156,5 +156,11 @@ export const makeTeams = Effect.gen(function* () {
 			)
 			.pipe(Effect.ignore);
 
-	return { board, teamwork, roster };
+	/** The interns on the team this intern leads, them excluded; none for a teammate or an intern who never hired. */
+	const matesOf = (intern: Intern) =>
+		intern.team === intern.number
+			? interns.onTeam(intern.number).pipe(Effect.map((t) => t.filter((i) => i.number !== intern.number)))
+			: Effect.succeed([]);
+
+	return { matesOf, board, teamwork, roster };
 });

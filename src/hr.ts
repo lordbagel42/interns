@@ -115,7 +115,7 @@ export class Hr extends Context.Service<
 
 			const desks = yield* makeDesks;
 			const { claimDesk, furnish } = desks;
-			const { board, teamwork, roster } = yield* makeTeams;
+			const { board, teamwork, roster, matesOf } = yield* makeTeams;
 			const { elsewhere, remember, unsend, postElsewhere } = yield* makeElsewhere;
 			const { report, bugreport, exitInterview } = yield* makeReporter(watchUrl, stints);
 			const { nextNumber, cast, onboard, onboardingFailed } = yield* makeOnboarding(watchUrl);
@@ -125,7 +125,7 @@ export class Hr extends Context.Service<
 			const { consult } = engineers;
 			const eyes = yield* makeEyes;
 
-			const fire = yield* makeFiring({ laidOff, roster, exitInterview });
+			const fire = yield* makeFiring({ laidOff, roster, exitInterview, lingering });
 			// Hiring starts shifts and shifts hire teammates, so hiring reaches shift (defined below) at call time.
 			const { hire, rehire, hireTeammate, teammateFor, findFormer, inAssignment } = yield* makeHiring({
 				watchUrl,
@@ -142,13 +142,13 @@ export class Hr extends Context.Service<
 			/** One stint: run the task, then fire. Without `input`, rejoins a stint a front-desk restart interrupted. */
 			const shift = Effect.fn("Hr.shift")(function* (intern: Intern, input: string | undefined) {
 				const p = personaOf(intern);
+				/** The intern's whole conversation so far; empty when Pi Durable can't read it. */
+				const history = office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []));
 				// A rejoin after a restart keeps the clock of the run it rejoins: that run started at its input, not now.
 				const runInput = /What HR understood the task to be|You've been rehired|You're still here/;
 				const start =
 					(input === undefined
-						? (yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []))).findLast(
-								(s) => s.kind === "input" && runInput.test(s.text),
-							)?.at
+						? (yield* history).findLast((s) => s.kind === "input" && runInput.test(s.text))?.at
 						: undefined) ?? Date.now();
 				stints.set(intern.number, start);
 				const handedIn = yield* Ref.make<HandIn | undefined>(undefined);
@@ -182,7 +182,7 @@ export class Hr extends Context.Service<
 				// thread too. Text from before this shift started (a restart's rejoin) was already relayed.
 				// After a restart, what the intern said earlier counts as said too, so a hand-in repeating it isn't posted again.
 				const relayed = new Set<string>();
-				for (const s of yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => [])))
+				for (const s of yield* history)
 					if (s.kind === "text") {
 						relayed.add(s.id);
 						if (s.at >= start) relayedText.add(s.text);
@@ -408,11 +408,7 @@ export class Hr extends Context.Service<
 				}
 				// A Slack reply steered in just as the intern handed in starts a new turn after their run ended. HR waits that
 				// turn out with the desk still open, instead of leaving the intern working with no one listening.
-				const steeredAfterHandIn = (since: number) =>
-					office.timeline(intern.conversationId).pipe(
-						Effect.map(steeredSince(since)),
-						Effect.orElseSucceed(() => false),
-					);
+				const steeredAfterHandIn = (since: number) => history.pipe(Effect.map(steeredSince(since)));
 				// A rehired intern who handed in sticks around for a while: a reply in the thread puts them back to work.
 				let next = input;
 				let resultPosted = false;
@@ -426,7 +422,7 @@ export class Hr extends Context.Service<
 					yield* Fiber.interrupt(live);
 					// A hand-in made before a restart reached a desk that no longer exists; read it back from the transcript.
 					if (!(yield* Ref.get(handedIn))) {
-						const steps = yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []));
+						const steps = yield* history;
 						// A follow-up only counts a hand-in from this run, not the one before it.
 						const found = handInOf(steps, next === undefined ? undefined : runStart);
 						if (found) yield* Ref.set(handedIn, found);
@@ -444,14 +440,14 @@ export class Hr extends Context.Service<
 					if (yield* Ref.get(leaveAsked)) break;
 					const work = yield* Ref.get(handedIn);
 					const halted = stopped.delete(intern.number);
-					if (!halted && (intern.rehires === 0 || !work || laidOff.has(intern.number))) break;
+					// A team lead stays around like a rehire: replies go through them, and they can call their team back.
+					const leads = (yield* matesOf(intern)).length > 0;
+					if (!halted && ((intern.rehires === 0 && !leads) || !work || laidOff.has(intern.number))) break;
 					// A restart rejoin of an intern who handed in before it was lingering then: it picks the linger back up
 					// without posting their result or the notice again.
 					const lingeredBefore =
 						next === undefined &&
-						((yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []))).findLast(
-							(s) => s.kind === "tool" && s.name === "hand_in",
-						)?.at ?? start) < start;
+						((yield* history).findLast((s) => s.kind === "tool" && s.name === "hand_in")?.at ?? start) < start;
 					const followUp = next !== undefined && next !== input;
 					// An empty result means the intern answered in the thread, so its last answer stands in for it. Either is
 					// posted unless the intern already said it word for word; a "say" status line doesn't swallow a hand-in.
@@ -492,10 +488,13 @@ export class Hr extends Context.Service<
 								`:hourglass_flowing_sand: ${p.name} is sticking around for ${LINGER} in case you need anything else. Reply in this thread.`,
 							)
 							.pipe(Effect.ignore);
-					const reply = yield* Queue.take(mailbox).pipe(
-						Effect.timeoutOption(LINGER),
-						Effect.ensuring(Effect.sync(() => lingering.delete(intern.number))),
-					);
+					// A lead waits for teammates still working, then lingers the usual time.
+					const reply = yield* Effect.gen(function* () {
+						let got = yield* Queue.take(mailbox).pipe(Effect.timeoutOption(LINGER));
+						while (Option.isNone(got) && leads && (yield* matesOf(intern)).some((i) => i.status === "working"))
+							got = yield* Queue.take(mailbox).pipe(Effect.timeoutOption(LINGER));
+						return got;
+					}).pipe(Effect.ensuring(Effect.sync(() => lingering.delete(intern.number))));
 					if (Option.isNone(reply) || laidOff.has(intern.number)) break;
 					next = reply.value;
 					resultPosted = false;
@@ -619,11 +618,12 @@ export class Hr extends Context.Service<
 								? backOffice.handle(event)
 								: slack.post(event.channel, threadTs, NOT_AN_ADMIN).pipe(Effect.ignore);
 						}
-						// A reply that names someone on a team is for them; otherwise it's for everyone.
+						// A reply that names someone on a team is for them; otherwise it's for the team's lead, who passes it on.
 						const named = crew.filter((i) =>
 							new RegExp(`\\b${i.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text),
 						);
-						const targets = named.length > 0 ? named : crew;
+						const boss = crew.find((i) => crew.some((m) => m.team === i.number && m.number !== i.number));
+						const targets = named.length > 0 ? named : boss ? [boss] : crew;
 						if (to === "fire") {
 							// Only whoever hired them (or the maintainer) gets to end someone else's internship.
 							if (who !== lead.requester && user !== maintainer) {
