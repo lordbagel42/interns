@@ -23,4 +23,18 @@ print(next((c["gateway_base_url"] for c in json.load(sys.stdin).get("connections
 	[ -n "$FIRECRAWL_API_URL" ] || { echo "firecrawl: no Firecrawl connection on this computer's gateway" >&2; exit 1; }
 	export FIRECRAWL_API_URL
 fi
-exec "$cli" "$@"
+# A team of interns shares one Firecrawl account and trips its rate limit (HTTP 429); wait and try again a few times.
+out=$(mktemp) err=$(mktemp)
+trap 'rm -f "$out" "$err"' EXIT
+for wait in 5 15 30 0; do
+	status=0
+	"$cli" "$@" >"$out" 2>"$err" || status=$?
+	if [ "$status" -ne 0 ] && [ "$wait" -gt 0 ] && grep -q "status code 429" "$out" "$err"; then
+		echo "firecrawl: rate-limited (429), retrying in ${wait}s..." >&2
+		sleep "$wait"
+		continue
+	fi
+	cat "$out"
+	cat "$err" >&2
+	exit "$status"
+done
