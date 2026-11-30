@@ -106,8 +106,17 @@ export const makeTeams = Effect.gen(function* () {
 				return `Added task ${task.id}. Claim it before you start it.`;
 			}
 			case "claim":
-				await me.tasks.claim(request.id, { lease: 3600, token });
-				return `You hold task ${request.id}. Mark it done when you finish it.`;
+				return me.tasks.claim(request.id, { lease: 3600, token }).then(
+					() => `You hold task ${request.id}. Mark it done when you finish it.`,
+					async (e: unknown) => {
+						// A whole team reads the same list and races for the first task; name what's still free.
+						const { tasks } = await teamBoard.tasks.list({ channel, state: "all" });
+						const free = tasks.filter((t) => t.message.task?.state === "ready").map((t) => `#${t.message.id}`);
+						throw new Error(
+							`${e instanceof Error ? e.message : String(e)}. ${free.length > 0 ? `Still ready right now: ${free.join(", ")}.` : "No task is ready right now."}`,
+						);
+					},
+				);
 			case "release":
 				await (await me.tasks.claim(request.id, { lease: 60, token })).release();
 				return `You gave task ${request.id} back.`;
