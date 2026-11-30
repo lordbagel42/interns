@@ -196,6 +196,7 @@ Tell the person these six things:
 All are optional. Add the line to `.env` and run `fly secrets import --app APP < .env` again, which restarts the front desk with it. Do not pass a token on the command line.
 
 - `HIRE_USERS`: Slack member IDs, separated by commas, who may hire. Empty means everyone in the workspace may. The maintainer always may.
+- `CHANNEL_WATCH`: `true` makes Intern HR join every public channel, so a request for an intern in any of them reaches it without a mention or an invite. Off by default: HR then reads every message in every public channel it joined, which a large workspace may not want.
 - `HR_ADMINS`: member IDs, besides the maintainer, who may give HR's back office orders (read logs, change settings, delete HR's messages).
 - `ORG_NAME`: where the interns "work", as in "an intern at Acme". The default is the Slack workspace's name.
 - `PUBLIC_URL`: the front desk's address when it has a custom domain. The default is `https://APP.fly.dev`.

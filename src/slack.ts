@@ -135,6 +135,8 @@ export class Slack extends Context.Service<
 		 * channel, and that mention can arrive before the membership settles, so HR joins before it reads or posts.
 		 */
 		join(channel: string): Effect.Effect<void>;
+		/** Every public channel and whether HR is in it, for the channel watch. */
+		channels(): Effect.Effect<ReadonlyArray<{ readonly id: string; readonly member: boolean }>, SlackError>;
 		/** Posts in a thread, as an intern when `persona` is given, otherwise as HR. Returns the message ts. */
 		post(channel: string, threadTs: string, text: string, persona?: Persona): Effect.Effect<string, SlackError>;
 		/** Posts a Block Kit message in a thread, as an intern when `persona` is given, otherwise as HR. Returns its ts. */
@@ -433,6 +435,32 @@ export class Slack extends Context.Service<
 				orgName: org,
 				offLimits: (channel) => Effect.promise(() => offLimits(web, channel)),
 				join,
+				channels: () =>
+					Effect.gen(function* () {
+						const found: Array<{ id: string; member: boolean }> = [];
+						let cursor: string | undefined;
+						do {
+							const teamId = auth.team_id;
+							const page = yield* call("conversations.list", () =>
+								web.conversations.list({
+									types: "public_channel",
+									exclude_archived: true,
+									limit: 200,
+									...(cursor ? { cursor } : {}),
+									...(teamId ? { team_id: teamId } : {}),
+								}),
+							);
+							for (const c of page.channels ?? [])
+								if (c.id) {
+									const member = c.is_member === true;
+									found.push({ id: c.id, member });
+									// The list already answered the membership question, so joining needs no extra call.
+									if (member) membership.set(c.id, { at: Date.now(), member: true });
+								}
+							cursor = page.response_metadata?.next_cursor || undefined;
+						} while (cursor);
+						return found;
+					}),
 				post: (channel, threadTs, text, persona) =>
 					call("chat.postMessage", () =>
 						web.chat.postMessage({

@@ -33,6 +33,7 @@ import { ignoredByRfc, isStop, type MessageEvent, Slack } from "./slack.ts";
 import { type BoardView, isTeammate, makeTeams } from "./team.ts";
 import { handInOf, steeredSince } from "./timeline.ts";
 import { makeWaitlist } from "./waitlist.ts";
+import { makeWatch } from "./watch.ts";
 
 /** HR's answer when someone who is not an HR admin asks HR itself to delete, edit, read or change something. */
 const NOT_AN_ADMIN = "Only Intern HR admins can ask HR for that.";
@@ -65,7 +66,7 @@ export class Hr extends Context.Service<
 	static readonly layer = Layer.effect(
 		Hr,
 		Effect.gen(function* () {
-			const { maxInterns, publicUrl, bugreportUsers, hireUsers, maintainer } = yield* AppConfig;
+			const { maxInterns, publicUrl, bugreportUsers, hireUsers, maintainer, channelWatch } = yield* AppConfig;
 			const watchUrl = (i: Intern) => `${publicUrl}/interns/${i.viewKey}`;
 			const slack = yield* Slack;
 			const office = yield* Office;
@@ -520,6 +521,10 @@ export class Hr extends Context.Service<
 			});
 
 			const { wake, wakeDue } = yield* makeLeaves({ claimDesk, withSeat, shift });
+
+			// The channel watch (CHANNEL_WATCH): HR joins every public channel, so a request for an intern in any of them
+			// reaches it without a mention or an invite.
+			if (channelWatch) yield* makeWatch(slack).run.pipe(Effect.forkDetach);
 
 			const route: (event: MessageEvent) => Effect.Effect<void, unknown> = Effect.fn("Hr.route")(function* (
 				event: MessageEvent,

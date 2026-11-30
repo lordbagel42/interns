@@ -73,6 +73,11 @@ export class AppConfig extends Context.Service<
 		readonly bugreportUsers: ReadonlyArray<string>;
 		/** Slack user IDs, besides the maintainer, allowed to hire or rehire an intern. Empty means anyone can hire. */
 		readonly hireUsers: ReadonlyArray<string>;
+		/**
+		 * Whether HR joins every public channel, so a request for an intern reaches it in any channel and needs no mention or
+		 * invite. Off by default: a large workspace has many channels, and HR reads every message in the ones it joins.
+		 */
+		readonly channelWatch: boolean;
 		/** A Claude Code OAuth token from `claude setup-token`, for the senior engineer; off without it. */
 		readonly claudeToken: Option.Option<Redacted.Redacted>;
 		/** Shared with the intern-mail Worker (mail/): it signs mailbox keys and the Worker's notes; email is off without it. */
@@ -121,6 +126,7 @@ export const AppConfigLive = Layer.effect(
 			githubApiBase: yield* Config.String("GITHUB_API_BASE").pipe(Config.withDefault("https://api.github.com")),
 			githubToken: yield* Config.option(Config.Redacted("GITHUB_TOKEN")),
 			hireUsers: yield* userIds("HIRE_USERS"),
+			channelWatch: yield* Config.Boolean("CHANNEL_WATCH").pipe(Config.withDefault(false)),
 			bugreportUsers: yield* userIds("BUGREPORT_USERS"),
 			claudeToken: yield* Config.option(Config.Redacted("CLAUDE_CODE_OAUTH_TOKEN")),
 			mailSecret: yield* Config.option(Config.Redacted("MAIL_SECRET")),
