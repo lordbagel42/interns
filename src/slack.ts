@@ -605,8 +605,22 @@ export class Slack extends Context.Service<
 									? Object.fromEntries(Object.entries(args).filter(([k]) => k !== "thread_ts"))
 									: args;
 						const send = call(method, () => web.apiCall(method, sent));
+						// On an org-wide (Enterprise Grid) install, workspace-wide methods such as conversations.list need the
+						// workspace's team_id, which the token's own team (the org) isn't; give them the home channel's workspace.
+						const inWorkspace = call("conversations.info", () => web.conversations.info({ channel: home })).pipe(
+							Effect.flatMap((info) => {
+								const team_id = (info.channel as { context_team_id?: string } | undefined)?.context_team_id;
+								return team_id
+									? call(method, () => web.apiCall(method, { ...sent, team_id }))
+									: Effect.fail(new SlackError({ method, message: "the thread's workspace is unknown" }));
+							}),
+						);
 						// The bot reads a public channel only once it's a member; join it then, which anyone can do.
 						return yield* send.pipe(
+							Effect.catchIf(
+								(e) => /"missing_argument"[^}]*"team_id"|"team_access_not_granted"/.test(e.message),
+								() => inWorkspace,
+							),
 							Effect.catchIf(
 								(e) =>
 									e.message.includes('"not_in_channel"') && typeof args.channel === "string" && args.channel !== home,
