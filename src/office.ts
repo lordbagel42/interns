@@ -324,7 +324,8 @@ export class Office extends Context.Service<
 				const entries = [...known, ...newestFirst.reverse().map(withoutImages)];
 				seen.delete(conversationId);
 				seen.set(conversationId, entries);
-				for (const oldest of seen.keys()) if (seen.size > 50) seen.delete(oldest);
+				// Room for every intern on a big team; past it, each read would re-parse a whole conversation.
+				for (const oldest of seen.keys()) if (seen.size > 400) seen.delete(oldest);
 				return toSteps(entries);
 			};
 
