@@ -135,6 +135,12 @@ export class Slack extends Context.Service<
 		 * channel, and that mention can arrive before the membership settles, so HR joins before it reads or posts.
 		 */
 		join(channel: string): Effect.Effect<void>;
+		/**
+		 * Whether HR handles this message. A public channel HR is not in sends only the maintainer's messages (their
+		 * `user_events` in slack/manifest.json): HR takes the maintainer's "intern" message there, or a mention inviting HR,
+		 * and drops the rest without a trace. Everything in a channel HR is in, a DM or a private channel counts.
+		 */
+		hears(event: MessageEvent): Effect.Effect<boolean>;
 		/** Posts in a thread, as an intern when `persona` is given, otherwise as HR. Returns the message ts. */
 		post(channel: string, threadTs: string, text: string, persona?: Persona): Effect.Effect<string, SlackError>;
 		/** Posts a Block Kit message in a thread, as an intern when `persona` is given, otherwise as HR. Returns its ts. */
@@ -228,7 +234,7 @@ export class Slack extends Context.Service<
 	static readonly layer = Layer.effect(
 		Slack,
 		Effect.gen(function* () {
-			const { slackToken, slackUserToken, slackUrl, orgName } = yield* AppConfig;
+			const { slackToken, slackUserToken, slackUrl, orgName, maintainer } = yield* AppConfig;
 			const sql = yield* SqlClient.SqlClient;
 			const clientOptions = {
 				// The default retries for half an hour; a stuck call should fail fast and show up in the logs.
@@ -402,29 +408,35 @@ export class Slack extends Context.Service<
 
 			/** Channels whose membership HR already checked, so a busy channel costs one call per 10 minutes. */
 			const membership = new Map<string, { at: number; member: boolean }>();
+			/** A failed lookup counts as no and is not cached, so HR never acts in a channel it may not be in. */
+			const member = (channel: string) =>
+				Effect.gen(function* () {
+					if (!/^C[A-Z0-9]{8,}$/.test(channel)) return true;
+					const known = membership.get(channel);
+					if (known && Date.now() - known.at < 600_000) return known.member;
+					const info = yield* call("conversations.info", () => web.conversations.info({ channel })).pipe(Effect.option);
+					if (Option.isNone(info)) return false;
+					const is = info.value.channel?.is_member === true;
+					membership.set(channel, { at: Date.now(), member: is });
+					return is;
+				});
+			const hears = (event: MessageEvent) =>
+				event.type === "app_mention" || (event.user === maintainer && /\binterns?\b/i.test(event.text ?? ""))
+					? Effect.succeed(true)
+					: member(event.channel);
 			/**
-			 * Joins a channel Slack says HR is not in, such as the public channel a mention invited HR to. A channel HR is in,
-			 * a DM and a private channel all cost nothing, and a failed join leaves the message to fail on its own.
+			 * Joins a public channel HR is not in, such as the one a mention invited HR to or one the maintainer asked for an
+			 * intern in. A failed join leaves the message to fail on its own, and the next message tries again.
 			 */
 			const join = (channel: string) =>
 				Effect.gen(function* () {
-					if (!/^C[A-Z0-9]{8,}$/.test(channel)) return;
-					const known = membership.get(channel);
-					const member =
-						known && Date.now() - known.at < 600_000
-							? known.member
-							: yield* call("conversations.info", () => web.conversations.info({ channel })).pipe(
-									Effect.map(({ channel: c }) => c?.is_member !== false),
-									Effect.orElseSucceed(() => true),
-								);
-					if (!member) {
-						yield* Effect.logInfo(`${channel}: HR is not a member yet, so it joins`);
-						yield* call("conversations.join", () => web.conversations.join({ channel })).pipe(
-							Effect.tapError((e) => Effect.logWarning(`could not join ${channel}: ${e.message}`)),
-							Effect.ignore,
-						);
-					}
-					membership.set(channel, { at: Date.now(), member: true });
+					if (yield* member(channel)) return;
+					yield* Effect.logInfo(`${channel}: HR is not a member yet, so it joins`);
+					yield* call("conversations.join", () => web.conversations.join({ channel })).pipe(
+						Effect.tap(() => Effect.sync(() => membership.set(channel, { at: Date.now(), member: true }))),
+						Effect.tapError((e) => Effect.logWarning(`could not join ${channel}: ${e.message}`)),
+						Effect.ignore,
+					);
 				});
 
 			return Slack.of({
@@ -433,6 +445,7 @@ export class Slack extends Context.Service<
 				orgName: org,
 				offLimits: (channel) => Effect.promise(() => offLimits(web, channel)),
 				join,
+				hears,
 				post: (channel, threadTs, text, persona) =>
 					call("chat.postMessage", () =>
 						web.chat.postMessage({
