@@ -73,7 +73,8 @@
 				"users.profile:read",
 				"users:read",
 				"users:read.email"
-			]
+			],
+			"user": ["channels:history"]
 		}
 	},
 	"settings": {
@@ -85,7 +86,8 @@
 		},
 		"event_subscriptions": {
 			"request_url": "https://intern-front-desk.fly.dev/slack/events",
-			"bot_events": ["app_home_opened", "app_mention", "message.channels", "message.groups", "message.im"]
+			"bot_events": ["app_home_opened", "app_mention", "message.channels", "message.groups", "message.im"],
+			"user_events": ["message.channels"]
 		},
 		"token_rotation_enabled": false,
 		"app_level_token_rotation_enabled": false,

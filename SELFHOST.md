@@ -83,7 +83,7 @@ Then the person does this:
 
 Slack cannot verify the two request URLs yet, because nothing answers there. Step 7 comes back to it.
 
-Also ask the person for their own Slack member ID (profile, three dots, "Copy member ID"; it starts with `U`) and add `MAINTAINER=` with it to `.env`. The maintainer may always hire, may fire anyone's intern, and may give HR's back office orders.
+Also ask the person for their own Slack member ID (profile, three dots, "Copy member ID"; it starts with `U`) and add `MAINTAINER=` with it to `.env`. The maintainer may always hire, may fire anyone's intern, and may give HR's back office orders. The app also reads the public channels of whoever installed it (the manifest's `user_events`), so when the maintainer installs it, a message of theirs with the word "intern" in a public channel HR is not in makes HR join that channel and hire; HR ignores everyone else's messages there. An app installed before this needs "Reinstall to Workspace" once, by the maintainer.
 
 ## 4. Get a Sprites token
 

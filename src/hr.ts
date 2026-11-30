@@ -848,12 +848,13 @@ export class Hr extends Context.Service<
 					const id = `${event.channel}:${event.ts}`;
 					if (ignoredByRfc(event.text, slack.botUserId))
 						return Effect.logInfo(`message ${id} from ${event.user}: an RFC i aside or group ping, ignored`);
-					return interns.claimEvent(id).pipe(
-						Effect.flatMap((fresh) =>
-							fresh
-								? Effect.flatMap(eyes.read(event), (text) => route({ ...event, text, slackText: event.text ?? "" }))
-								: Effect.logInfo(`message ${id}: Slack delivered it again, already handled`),
-						),
+					return slack.hears(event).pipe(
+						Effect.flatMap((hears) => (hears ? interns.claimEvent(id) : Effect.succeed(null))),
+						Effect.flatMap((fresh) => {
+							if (fresh === null) return Effect.void;
+							if (!fresh) return Effect.logInfo(`message ${id}: Slack delivered it again, already handled`);
+							return Effect.flatMap(eyes.read(event), (text) => route({ ...event, text, slackText: event.text ?? "" }));
+						}),
 						Effect.catchCause((cause) =>
 							Effect.logError(`handling message ${id} failed`, cause).pipe(
 								Effect.andThen(interns.noteEvent(id, `failed: ${Cause.pretty(cause).split("\n")[0]?.slice(0, 300)}`)),
