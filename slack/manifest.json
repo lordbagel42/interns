@@ -1,13 +1,14 @@
 {
 	"display_information": {
 		"name": "Intern HR",
-		"description": "hey intern, \u003ctask\u003e. A fresh intern does it, then gets fired.",
+		"description": "hey intern, <task>. A fresh intern does it, then gets fired.",
 		"background_color": "#1a1a1a"
 	},
 	"features": {
 		"app_home": {
 			"messages_tab_enabled": true,
-			"messages_tab_read_only_enabled": false
+			"messages_tab_read_only_enabled": false,
+			"home_tab_enabled": false
 		},
 		"agent_view": {
 			"agent_description": "Hires a throwaway AI intern for one task. Interns can search public channels with Slack's keyword and semantic search; semantic search needs a Pro, Business+ or Enterprise plan."
@@ -30,20 +31,33 @@
 				"channels:join",
 				"channels:manage",
 				"channels:read",
+				"channels:write.invites",
 				"channels:write.topic",
 				"chat:write",
-				"chat:write.public",
 				"chat:write.customize",
 				"chat:write.public",
+				"dnd:read",
 				"emoji:read",
 				"files:read",
 				"files:write",
 				"groups:history",
 				"groups:read",
+				"groups:write",
+				"groups:write.invites",
+				"groups:write.topic",
 				"im:history",
+				"im:read",
+				"im:write",
+				"im:write.topic",
 				"links:read",
+				"links:write",
 				"lists:read",
 				"lists:write",
+				"metadata.message:read",
+				"mpim:history",
+				"mpim:read",
+				"mpim:write",
+				"mpim:write.topic",
 				"pins:read",
 				"pins:write",
 				"reactions:read",
@@ -55,8 +69,10 @@
 				"search:read.users",
 				"team:read",
 				"usergroups:read",
+				"usergroups:write",
 				"users.profile:read",
-				"users:read"
+				"users:read",
+				"users:read.email"
 			]
 		}
 	},
@@ -71,6 +87,8 @@
 			"request_url": "https://intern-front-desk.fly.dev/slack/events",
 			"bot_events": ["app_home_opened", "app_mention", "message.channels", "message.groups", "message.im"]
 		},
-		"token_rotation_enabled": false
+		"token_rotation_enabled": false,
+		"app_level_token_rotation_enabled": false,
+		"is_mcp_enabled": false
 	}
 }
