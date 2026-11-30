@@ -24,6 +24,7 @@ import { makeDrain } from "./drain.ts";
 import type { Subscription, WatchRequest } from "./github.ts";
 import { CLAUDE_PROVIDER, Llm, PROVIDER } from "./llm.ts";
 import type { Mood, Persona } from "./persona.ts";
+import { makeThrottle } from "./throttle.ts";
 import { type Step, toSteps } from "./timeline.ts";
 import { internTools, OPENUI_DIR } from "./tools.ts";
 
@@ -343,6 +344,7 @@ export class Office extends Context.Service<
 					(await (await harness.conversation(id, context))?.agent(context))?.model?.provider === CLAUDE_PROVIDER,
 			);
 			registry.install(drain.extension);
+			registry.install(makeThrottle());
 			const openui = openuiFiles();
 			if (!openui["server.mjs"]) yield* Effect.logWarning("sprite/openui isn't built; desks get no dashboard kit");
 
