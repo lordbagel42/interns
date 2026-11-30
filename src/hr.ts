@@ -92,8 +92,7 @@ export class Hr extends Context.Service<
 					laidOff.set(intern.number, because);
 					yield* office.abort(intern.conversationId).pipe(Effect.ignore);
 					// A lingering intern has no run to abort; wake them so they leave now.
-					const mailbox = lingering.get(intern.number);
-					if (mailbox) yield* Queue.offer(mailbox, "");
+					for (const mailbox of [lingering.get(intern.number)]) if (mailbox) yield* Queue.offer(mailbox, "");
 					yield* Effect.logInfo(`${badge(personaOf(intern))} let go ${because}`);
 				});
 			/** Threads (channel:ts) whose message HR is screening or whose intern is still onboarding; later messages there wait. */
@@ -234,7 +233,9 @@ export class Hr extends Context.Service<
 						),
 						Effect.ignore,
 					);
-				let live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
+				// Re-reads the conversation every 2.5 s for the plan block, which a teammate doesn't have.
+				const refresh = quiet ? Effect.never : Effect.repeat(show(working, false), Schedule.spaced("2500 millis"));
+				let live = yield* Effect.forkChild(refresh);
 				/** A leave the intern asked for this run; HR parks them once the run ends and wakes them at the trigger. */
 				const leaveAsked = yield* Ref.make<Leave | undefined>(undefined);
 				const desk: Tools = {
@@ -506,7 +507,7 @@ export class Hr extends Context.Service<
 					shown = "";
 					boardSince = Date.now();
 					board = "";
-					live = yield* Effect.forkChild(Effect.repeat(show(working, false), Schedule.spaced("2500 millis")));
+					live = yield* Effect.forkChild(refresh);
 				}
 				stints.delete(intern.number);
 				// On leave: the intern leaves the desk, and HR wakes them at the trigger, at whatever desk is free then.
