@@ -13,7 +13,7 @@ sudo sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu/?#https://mirr
 echo 'Acquire::ForceIPv4 "true";' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
 sudo -E apt-get update -qq
 sudo -E apt-get install -y -qq --no-install-recommends \
-	postgresql postgresql-contrib redis-server ripgrep fd-find ffmpeg imagemagick tmux w3m >/dev/null
+	postgresql postgresql-contrib redis-server ripgrep fd-find ffmpeg imagemagick librsvg2-bin tmux w3m >/dev/null
 sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
 
 log "pnpm"
