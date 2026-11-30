@@ -504,28 +504,38 @@ export class Slack extends Context.Service<
 						Effect.tapError((e) => Effect.logWarning(`could not read context: ${e.message}`)),
 						Effect.orElseSucceed(() => []),
 					),
-				confirm: (event) =>
-					(event.thread_ts && event.thread_ts !== event.ts
-						? call("conversations.replies", () =>
-								web.conversations.replies({
-									channel: event.channel,
-									ts: event.thread_ts as string,
-									oldest: event.ts,
-									latest: event.ts,
-									inclusive: true,
-									limit: 2,
-								}),
-							)
-						: call("conversations.history", () =>
-								web.conversations.history({
-									channel: event.channel,
-									oldest: event.ts,
-									latest: event.ts,
-									inclusive: true,
-									limit: 1,
-								}),
-							)
-					).pipe(
+				confirm: (event) => {
+					const read = () =>
+						event.thread_ts && event.thread_ts !== event.ts
+							? call("conversations.replies", () =>
+									web.conversations.replies({
+										channel: event.channel,
+										ts: event.thread_ts as string,
+										oldest: event.ts,
+										latest: event.ts,
+										inclusive: true,
+										limit: 2,
+									}),
+								)
+							: call("conversations.history", () =>
+									web.conversations.history({
+										channel: event.channel,
+										oldest: event.ts,
+										latest: event.ts,
+										inclusive: true,
+										limit: 1,
+									}),
+								);
+					// HR remembers a channel it joined for 10 minutes. Someone may have removed HR since: forget it, join again, read again.
+					return read().pipe(
+						Effect.catchIf(
+							(e) => e.message.includes("not_in_channel"),
+							() =>
+								Effect.sync(() => membership.delete(event.channel)).pipe(
+									Effect.andThen(join(event.channel)),
+									Effect.andThen(read()),
+								),
+						),
 						Effect.map((r) =>
 							(r.messages ?? []).some(
 								(m) =>
@@ -536,7 +546,8 @@ export class Slack extends Context.Service<
 						),
 						Effect.tapError((e) => Effect.logWarning(`could not confirm event: ${e.message}`)),
 						Effect.orElseSucceed(() => false),
-					),
+					);
+				},
 				userName,
 				userHandle,
 				// Uploaded unshared, then posted by the intern: a file's own share message can't take a persona.
