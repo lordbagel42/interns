@@ -8,6 +8,8 @@ import {
 	createRegistry,
 	defineDoc,
 	defineExtension,
+	type EntryId,
+	type EntryRecord,
 	Harness,
 } from "@earendil-works/pi-durable";
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
@@ -36,6 +38,23 @@ export class OfficeError extends Schema.TaggedError<OfficeError>()("OfficeError"
 export class NoDesk extends Schema.TaggedError<NoDesk>()("NoDesk", {
 	message: Schema.String,
 }) {}
+
+/** An entry as a timeline needs it: its messages, with each image's base64 data dropped and its type kept. */
+const withoutImages = ({ id, conversationId, kind, model }: EntryRecord): EntryRecord => ({
+	id,
+	conversationId,
+	kind,
+	...(model && {
+		model: model.map((m) =>
+			Array.isArray(m.content)
+				? ({
+						...m,
+						content: m.content.map((p: { type: string }) => (p.type === "image" ? { ...p, data: "" } : p)),
+					} as typeof m)
+				: m,
+		),
+	}),
+});
 
 /** Installs what a fresh Sprite lacks (Postgres, Redis, a headless browser, ...). Takes about four minutes. */
 const PROVISION = readFileSync(new URL("../sprite/provision.sh", import.meta.url), "utf8");
@@ -265,19 +284,36 @@ export class Office extends Context.Service<
 				return running.size;
 			};
 
+			/**
+			 * The entries of recent conversations read so far, oldest first, without image data or payloads. Entries never
+			 * change once written, so a timeline reads only the new ones: parsing a whole shift's screenshots on every
+			 * transcript poll and every HR check kept the front desk's one shared CPU busy, and the interns' tools waited.
+			 */
+			const seen = new Map<number, ReadonlyArray<EntryRecord>>();
 			/** Everything a conversation has been told, thought, said and run, oldest first. */
 			const stepsOf = async (conversationId: number) => {
 				const c = await harness.conversation(conversationId as ConversationId, context);
 				if (!c) throw new Error(`no conversation ${conversationId}`);
+				const known = seen.get(conversationId) ?? [];
+				const last = known.at(-1)?.id;
 				// Pages come newest first; a shift is a few hundred entries at most.
-				const newestFirst = [];
+				const newestFirst: EntryRecord[] = [];
 				let cursor: Parameters<typeof c.entries>[2];
 				do {
-					const page = await c.entries({}, 200, cursor, context);
+					const page = await c.entries(
+						last === undefined ? {} : { minEntryId: (last + 1) as EntryId },
+						200,
+						cursor,
+						context,
+					);
 					newestFirst.push(...page.items);
 					cursor = page.next;
 				} while (cursor !== undefined && newestFirst.length < 2000);
-				return toSteps(newestFirst.reverse());
+				const entries = [...known, ...newestFirst.reverse().map(withoutImages)];
+				seen.delete(conversationId);
+				seen.set(conversationId, entries);
+				for (const oldest of seen.keys()) if (seen.size > 50) seen.delete(oldest);
+				return toSteps(entries);
 			};
 
 			const registry = createRegistry();
@@ -538,22 +574,7 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) {
 							reason: settled.status === "done" ? undefined : String((settled as { reason?: unknown }).reason ?? ""),
 						};
 					}),
-				timeline: (conversationId) =>
-					conversation(conversationId).pipe(
-						Effect.flatMap((c) =>
-							op("timeline", async () => {
-								// Pages come newest first; a shift is a few hundred entries at most.
-								const newestFirst = [];
-								let cursor: Parameters<typeof c.entries>[2];
-								do {
-									const page = await c.entries({}, 200, cursor, context);
-									newestFirst.push(...page.items);
-									cursor = page.next;
-								} while (cursor !== undefined && newestFirst.length < 2000);
-								return toSteps(newestFirst.reverse());
-							}),
-						),
-					),
+				timeline: (conversationId) => op("timeline", () => stepsOf(conversationId)),
 				abort: (conversationId) =>
 					Effect.sync(() => stopWatches(conversationId)).pipe(
 						Effect.andThen(conversation(conversationId)),
