@@ -615,7 +615,8 @@ export class Hr extends Context.Service<
 							)
 							.pipe(Effect.orElseSucceed(() => ({ to: "intern" as const, count: 1 })));
 						if (to === "nobody") return yield* decide(`reply in ${badge(personaOf(lead))}'s thread, for nobody`);
-						if (to === "hr") {
+						// Only a message that says "HR" in capitals is for HR itself; anything else stays with the intern.
+						if (to === "hr" && /\bHR\b/.test(text)) {
 							yield* decide(`reply triage: for HR${backOffice.isAdmin(user) ? "" : ", not an admin"}`);
 							return yield* backOffice.isAdmin(user)
 								? backOffice.handle(event)
@@ -793,7 +794,7 @@ export class Hr extends Context.Service<
 					)
 					.pipe(Effect.orElseSucceed(() => ({ for_intern: direct, for_hr: false, task: text, team: 1 })));
 				const took = `${((Date.now() - seen) / 1000).toFixed(1)}s`;
-				if (triage.for_hr) {
+				if (triage.for_hr && /\bHR\b/.test(text)) {
 					yield* decide(`triage (${took}): for HR${backOffice.isAdmin(user) ? "" : ", not an admin"}`);
 					yield* release;
 					return yield* backOffice.isAdmin(user)
@@ -801,7 +802,8 @@ export class Hr extends Context.Service<
 						: slack.post(event.channel, threadTs, NOT_AN_ADMIN).pipe(Effect.ignore);
 				}
 				// Mentioning HR is not a task by itself: "@Intern HR" alone or "@Intern HR thanks" hires nobody.
-				if (!triage.for_intern && !newRequest) {
+				// Office work asked without saying "HR" goes to an intern, who can do it as a change.
+				if (!triage.for_intern && !newRequest && !triage.for_hr) {
 					yield* decide(`triage (${took}): no task for an intern`);
 					if (direct && !text.replace(/<@[A-Z0-9]+>/g, "").trim())
 						yield* slack

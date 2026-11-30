@@ -42,7 +42,7 @@ export const REPLY_PROMPT = `An AI intern is working on a task inside a Slack th
 - "intern": talking to the intern or about its work: a question ("wendell whats the url"), an instruction, a correction, or information it needs.
 - "new": asking for a different or another intern to do something ("can i have an intern blow up @sam", "get another intern on this", "can an intern crop this image", "spawn like 5 to pick up where dov left off"). Asking for "an intern" is "new" even when this intern could do it; addressing this intern by name is "intern". For "new", set count to how many interns they ask for: 1, unless they give a number ("spawn like 5" is 5, "two more interns" is 2).
 - "fire": telling HR to fire, stop or dismiss this intern now, or telling the intern it can leave ("fire ines", "ok you're done", "stop, go home", "you're fired", "you can go", "nevermind, you can go", "that's all, thanks"). Not a joke about firing someone else, and not a question like "will they get fired?".
-- "hr": asking HR itself, not the intern, to run the office: delete or edit HR's or an intern's messages, read logs or config, change a setting, look up or fix records.
+- "hr": a message that says "HR" in capitals and asks HR itself, not the intern, to run the office: delete or edit HR's or an intern's messages, read logs or config, change a setting, look up or fix records.
 - "nobody": side chatter between people that needs nothing from the intern.
 When unsure between "intern" and "nobody", choose "intern". Reply with JSON only: {"to": "intern" | "new" | "fire" | "hr" | "nobody", "count": number}. Use 1 for count unless to is "new".`;
 
@@ -72,7 +72,7 @@ export const TRIAGE_PROMPT = `You screen Slack messages for "Intern HR", a bot t
 Decide whether the message is asking an intern to do something now. "intern come fix this", "hey intern, summarize this thread", "can an intern check why CI fails" are requests. Talking about interns ("our intern program", "I was an intern at Google", "the intern did great") is not.
 If it is a request, restate the task in one or two plain sentences, resolving words like "this" from the conversation when you can.
 Also decide how many interns they ask for: 1, unless the message asks for several to work together ("get 3 interns on this", "a team of interns", "two interns build this"). Use the number they give, however large.
-Separately, set for_hr to true when the message asks HR itself, not an intern, to run the office: delete or edit HR's or an intern's messages, read logs or config, change a setting, look up or fix records. Then for_intern is false.
+Separately, set for_hr to true only when the message says "HR" in capitals and asks HR itself, not an intern, to run the office: delete or edit HR's or an intern's messages, read logs or config, change a setting, look up or fix records. Then for_intern is false.
 Reply with JSON only: {"for_intern": boolean, "for_hr": boolean, "task": string, "team": number}. Use "" for task when for_intern is false.`;
 
 /** An intern's email address and the key for their mailbox; see Mailroom. */
