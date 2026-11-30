@@ -9,8 +9,9 @@ const ALLOWED = new Set(["conversations.info"]);
 const names = new Map<string, { name: string; at: number }>();
 
 /**
- * Whether a channel is off limits, by ID or name. Fails closed: a channel whose name Slack won't give is off limits,
- * since HR could not post there anyway. DMs and user IDs have no channel name and are fine.
+ * Whether a channel is off limits, by ID or name. Fails closed: a channel whose name Slack won't give is off limits.
+ * The one exception is a private channel when the app lacks groups:read: HR was invited there and can work in it, so
+ * only its name is unknown. DMs and user IDs have no channel name and are fine.
  */
 export const offLimits = async (web: WebClient, channel: string): Promise<boolean> => {
 	if (!/^[CG][A-Z0-9]{8,}$/.test(channel)) return OFF_LIMITS.test(channel);
@@ -21,8 +22,8 @@ export const offLimits = async (web: WebClient, channel: string): Promise<boolea
 		const name = r.channel?.name ?? "";
 		names.set(channel, { name, at: Date.now() });
 		return OFF_LIMITS.test(name);
-	} catch {
-		return true;
+	} catch (e) {
+		return (e as { data?: { error?: string; needed?: string } }).data?.needed !== "groups:read";
 	}
 };
 
