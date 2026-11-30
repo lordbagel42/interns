@@ -127,7 +127,7 @@ export class Hr extends Context.Service<
 
 			const fire = yield* makeFiring({ laidOff, roster, exitInterview, lingering });
 			// Hiring starts shifts and shifts hire teammates, so hiring reaches shift (defined below) at call time.
-			const { hire, rehire, hireTeammate, teammateFor, findFormer, inAssignment } = yield* makeHiring({
+			const { hire, rehire, hireTeammate, teammateFor, findFormer, inAssignment, cutOffRehires } = yield* makeHiring({
 				watchUrl,
 				nextNumber,
 				cast,
@@ -734,6 +734,8 @@ export class Hr extends Context.Service<
 					}
 					const former = lookup.former as Intern;
 					yield* decide(`rehiring ${badge(personaOf(former))}`);
+					// Saved until the rehire reaches the intern, so a restart before then replays it (see recover).
+					yield* interns.savePendingHire(`${event.channel}:${threadTs}`, JSON.stringify(event));
 					const requester = yield* slack.userName(user);
 					const seated = yield* waitlist(event.channel, threadTs, user);
 					yield* withSeat(
@@ -744,7 +746,11 @@ export class Hr extends Context.Service<
 						// A rehire that never started leaves them as they were. A restart (an interrupt) is not that: they stay on
 						// the clock, and the next front desk puts them back to work and posts their hand-in.
 						Effect.tapCause((cause) =>
-							Cause.hasInterruptsOnly(cause) ? Effect.void : interns.update(former.number, { status: former.status }),
+							Cause.hasInterruptsOnly(cause)
+								? Effect.void
+								: interns
+										.update(former.number, { status: former.status })
+										.pipe(Effect.andThen(interns.dropPendingHire(`${event.channel}:${threadTs}`))),
 						),
 					);
 					return;
@@ -861,6 +867,7 @@ export class Hr extends Context.Service<
 						Effect.catchCause((cause) => Effect.logError("setting up desks failed", cause)),
 						Effect.forkDetach(),
 					);
+					const cutOff = yield* cutOffRehires;
 					// Hires a restart cut off before their intern was on record start over; old ones are dropped.
 					for (const { key, event, at } of yield* interns.pendingHires) {
 						yield* interns.dropPendingHire(key);
@@ -876,7 +883,7 @@ export class Hr extends Context.Service<
 						wakeDue.pipe(Effect.catchCause((cause) => Effect.logError("waking interns on leave failed", cause))),
 						Schedule.spaced("20 seconds"),
 					).pipe(Effect.forkDetach);
-					for (const intern of yield* interns.working) {
+					for (const intern of (yield* interns.working).filter((i) => !cutOff.has(i.number))) {
 						yield* Effect.logInfo(`rejoining ${badge(personaOf(intern))} after a restart`);
 						// Teammates are hired without a seat, so they rejoin without one; waiting for a seat would leave the run Pi
 						// Durable already resumed with no desk, and its HR tools would answer "Nobody is listening".

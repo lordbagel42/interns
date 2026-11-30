@@ -41,7 +41,7 @@ export const ReplyTriage = Schema.Struct({
 export const REPLY_PROMPT = `An AI intern is working on a task inside a Slack thread, and someone just posted in that thread. Decide who the message is for:
 - "intern": talking to the intern or about its work: a question ("wendell whats the url"), an instruction, a correction, or information it needs.
 - "new": asking for a different or another intern to do something ("can i have an intern blow up @sam", "get another intern on this", "can an intern crop this image", "spawn like 5 to pick up where dov left off"). Asking for "an intern" is "new" even when this intern could do it; addressing this intern by name is "intern". For "new", set count to how many interns they ask for: 1, unless they give a number ("spawn like 5" is 5, "two more interns" is 2).
-- "fire": telling HR to fire, stop or dismiss this intern now ("fire ines", "ok you're done", "stop, go home", "you're fired"). Not a joke about firing someone else, and not a question like "will they get fired?".
+- "fire": telling HR to fire, stop or dismiss this intern now, or telling the intern it can leave ("fire ines", "ok you're done", "stop, go home", "you're fired", "you can go", "nevermind, you can go", "that's all, thanks"). Not a joke about firing someone else, and not a question like "will they get fired?".
 - "hr": asking HR itself, not the intern, to run the office: delete or edit HR's or an intern's messages, read logs or config, change a setting, look up or fix records.
 - "nobody": side chatter between people that needs nothing from the intern.
 When unsure between "intern" and "nobody", choose "intern". Reply with JSON only: {"to": "intern" | "new" | "fire" | "hr" | "nobody", "count": number}. Use 1 for count unless to is "new".`;

@@ -364,6 +364,7 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 				yield* slack.userHandle(event.user ?? ""),
 				request || "whatever they ask in the thread",
 			);
+			yield* interns.dropPendingHire(`${event.channel}:${threadTs}`);
 			yield* lead({ ...intern, rehires: former.rehires + 1 }, input, `${input}${remembered}`);
 		});
 
@@ -402,5 +403,22 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 				return start?.kind === "input" && start.text.includes(snippet);
 			});
 
-		return { hire, rehire, hireTeammate, teammateFor, findFormer, inAssignment };
+		/**
+		 * Interns a restart left "working" on their last, finished stint because it cut off their rehire before the
+		 * request reached them. They go back off the clock, so the saved rehire request replays instead.
+		 */
+		const cutOffRehires = Effect.gen(function* () {
+			const cutOff = new Set<number>();
+			for (const intern of yield* interns.working) {
+				const steps = yield* office.timeline(intern.conversationId).pipe(Effect.orElseSucceed(() => []));
+				const firedAt = intern.firedAt;
+				if (firedAt === null || steps.some((s) => s.kind === "input" && s.at > firedAt)) continue;
+				yield* Effect.logInfo(`${badge(personaOf(intern))}'s rehire was cut off by a restart`);
+				yield* interns.update(intern.number, { status: "retired" });
+				cutOff.add(intern.number);
+			}
+			return cutOff;
+		});
+
+		return { hire, rehire, hireTeammate, teammateFor, findFormer, inAssignment, cutOffRehires };
 	});
