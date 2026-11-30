@@ -534,6 +534,9 @@ export class Hr extends Context.Service<
 					);
 				// Announcement channels are off limits: no hires, no replies, nothing.
 				if (yield* slack.offLimits(event.channel)) return yield* decide("announcement channel: off limits");
+				// A mention in a channel HR is not in yet (Slack invites the app that way) must join first: reading the message
+				// back and posting the welcome need the membership, or the request gets no intern.
+				yield* slack.join(event.channel);
 				// "@Intern HR !stop" ends whatever is running in this thread now; replies afterwards still work (RFC i).
 				if (event.thread_ts && isStop(event.slackText ?? text, slack.botUserId)) {
 					if (!(yield* slack.confirm(event))) return yield* decide("Slack could not confirm it");
