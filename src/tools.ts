@@ -511,7 +511,10 @@ If Slack says missing_scope, the bot lacks that permission: tell the thread whic
 				return reply("args must be a JSON object.");
 			return desk.slack(args.method.trim(), parsed as Record<string, unknown>).then(
 				(value) => reply(slackReply(value)),
-				(e: unknown) => reply(`Slack refused ${args.method}: ${e instanceof Error ? e.message : String(e)}`),
+				(e: unknown) =>
+					reply(
+						`Slack refused ${args.method}: ${e instanceof Error ? e.message : String(e)}${args.method.trim().startsWith("search.") ? "\nSlack's search methods don't take a bot token: use the slack_search tool instead." : ""}`,
+					),
 			);
 		},
 	});
