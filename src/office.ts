@@ -56,6 +56,15 @@ const withoutImages = ({ id, conversationId, kind, model }: EntryRecord): EntryR
 	}),
 });
 
+/** Run on a desk: GETs argv[1] from its gateway's GitHub connector and prints the JSON, or fails with GitHub's reply. */
+const GITHUB_GET = `const list = await (await fetch("https://api.sprites.dev/v1/gateway/list")).json();
+const gh = (list.connections ?? []).find((c) => c.provider === "github");
+if (!gh) { console.error("no GitHub connector on this desk's gateway"); process.exit(1); }
+const res = await fetch(gh.gateway_base_url + process.argv[1], { headers: { accept: "application/vnd.github+json" } });
+const text = await res.text();
+if (!res.ok) { console.error(res.status + " " + text.slice(0, 160)); process.exit(1); }
+process.stdout.write(text);`;
+
 /** Installs what a fresh Sprite lacks (Postgres, Redis, a headless browser, ...). Takes about four minutes. */
 const PROVISION = readFileSync(new URL("../sprite/provision.sh", import.meta.url), "utf8");
 /** The golden checkpoint's comment names the provision.sh it was made with, so HR can tell which desks are outdated. */
@@ -242,6 +251,8 @@ export class Office extends Context.Service<
 		work(conversationId: number, input: string | undefined, desk: Desk): Effect.Effect<RunOutcome, OfficeError>;
 		/** Everything the intern has been told, thought, said and run, oldest first. */
 		timeline(conversationId: number): Effect.Effect<ReadonlyArray<Step>, OfficeError>;
+		/** GETs a GitHub REST path from `sprite`, through its Sprites API gateway's GitHub connector; resolves to the JSON. */
+		githubGet(sprite: string, path: string): Effect.Effect<unknown, OfficeError>;
 		/** Stops whatever the intern is doing; its running task ends as aborted. */
 		abort(conversationId: number): Effect.Effect<void, OfficeError>;
 		/** Adds a message to a running task; false when the intern is idle. */
@@ -575,6 +586,17 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) {
 						};
 					}),
 				timeline: (conversationId) => op("timeline", () => stepsOf(conversationId)),
+				githubGet: (sprite, path) =>
+					op("githubGet", async () => {
+						const r = await client
+							.sprite(sprite)
+							.execFile("node", ["--input-type=module", "-e", GITHUB_GET, path])
+							.catch((e: unknown) => {
+								const stderr = (e as { stderr?: unknown }).stderr;
+								throw new Error(stderr ? String(stderr).trim() : String(e));
+							});
+						return JSON.parse(String(r.stdout)) as unknown;
+					}),
 				abort: (conversationId) =>
 					Effect.sync(() => stopWatches(conversationId)).pipe(
 						Effect.andThen(conversation(conversationId)),

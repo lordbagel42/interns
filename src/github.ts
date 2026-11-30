@@ -59,7 +59,7 @@ const quote = (body: string, limit = 400) => {
 
 /**
  * GitHub for HR: one read-only subscription per intern, polled through the REST API. Nothing is installed on a repo, so
- * no webhook, no admin rights, and no credential ever reaches an intern or the desk.
+ * no webhook and no admin rights. Without GITHUB_TOKEN, HR reads through the desk's Sprites GitHub connector instead.
  */
 export class Github extends Context.Service<
 	Github,
@@ -71,6 +71,8 @@ export class Github extends Context.Service<
 		watch(
 			request: WatchRequest,
 			deliver: (event: GithubEvent) => Promise<void>,
+			/** Without GITHUB_TOKEN, reads a GitHub REST path through the intern's desk instead: its Sprites GitHub connector. */
+			viaDesk?: (path: string) => Promise<unknown>,
 		): Effect.Effect<Subscription, GithubError>;
 	}
 >()("interns/Github") {
@@ -82,31 +84,38 @@ export class Github extends Context.Service<
 			const watch = Effect.fn("Github.watch")(function* (
 				request: WatchRequest,
 				deliver: (event: GithubEvent) => Promise<void>,
+				viaDesk?: (path: string) => Promise<unknown>,
 			) {
 				const repo = repoPath(request.repo);
 				if (!/^[\w.-]+\/[\w.-]+$/.test(repo))
 					return yield* new GithubError({
 						message: `"${request.repo}" isn't a repo; use owner/repo, e.g. lordbagel42/interns.`,
 					});
-				if (Option.isNone(githubToken))
+				const token = Option.map(githubToken, Redacted.value);
+				if (Option.isNone(token) && !viaDesk)
 					return yield* new GithubError({
 						message:
-							"HR has no GITHUB_TOKEN set, so it can't read GitHub events. Say so in the thread and carry on without it.",
+							"HR has no GITHUB_TOKEN set and no GitHub connector to read through, so it can't read GitHub events. Say so in the thread and carry on without it.",
 					});
-				const token = Redacted.value(githubToken.value);
-				// HR's token may see private repos. Interns take requests from anyone in Slack, so they only watch public ones.
+				/** A GitHub REST path's JSON: with HR's token when it has one, otherwise through the desk's connector. */
+				const fetchJson = async (path: string): Promise<unknown> => {
+					if (Option.isNone(token)) return (viaDesk as (path: string) => Promise<unknown>)(path);
+					const res = await fetch(`${githubApiBase}${path}`, {
+						headers: {
+							accept: "application/vnd.github+json",
+							authorization: `Bearer ${token.value}`,
+							"user-agent": "intern-hr",
+							"x-github-api-version": "2022-11-28",
+						},
+					});
+					if (!res.ok) throw new Error(`${res.status} ${quote(await res.text(), 160)}`);
+					return res.json();
+				};
+				// The token or connector may see private repos. Interns take requests from anyone in Slack, so they only watch
+				// public ones.
 				const visibility = yield* Effect.tryPromise({
 					try: async () => {
-						const res = await fetch(`${githubApiBase}/repos/${repo}`, {
-							headers: {
-								accept: "application/vnd.github+json",
-								authorization: `Bearer ${token}`,
-								"user-agent": "intern-hr",
-								"x-github-api-version": "2022-11-28",
-							},
-						});
-						if (!res.ok) throw new Error(`${res.status}`);
-						const body = asRecord(await res.json());
+						const body = asRecord(await fetchJson(`/repos/${repo}`));
 						return body.private === false && body.visibility === "public" ? "public" : "private";
 					},
 					catch: (e) =>
@@ -128,16 +137,7 @@ export class Github extends Context.Service<
 				const seen = new Set<string>();
 
 				const get = async (path: string): Promise<ReadonlyArray<unknown>> => {
-					const res = await fetch(`${githubApiBase}${path}`, {
-						headers: {
-							accept: "application/vnd.github+json",
-							authorization: `Bearer ${token}`,
-							"user-agent": "intern-hr",
-							"x-github-api-version": "2022-11-28",
-						},
-					});
-					if (!res.ok) throw new Error(`${res.status} ${quote(await res.text(), 160)}`);
-					const body: unknown = await res.json();
+					const body = await fetchJson(path);
 					return Array.isArray(body) ? body : [];
 				};
 

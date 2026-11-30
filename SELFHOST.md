@@ -200,7 +200,7 @@ All are optional. Add the line to `.env` and run `fly secrets import --app APP <
 - `ORG_NAME`: where the interns "work", as in "an intern at Acme". The default is the Slack workspace's name.
 - `PUBLIC_URL`: the front desk's address when it has a custom domain. The default is `https://APP.fly.dev`.
 - `CLAUDE_CODE_OAUTH_TOKEN`: from `claude setup-token`. It gives interns a senior engineer (Claude) who reviews their work in the thread.
-- `GITHUB_TOKEN`: a read-only GitHub token, so interns can wait for comments on public repositories.
+- `GITHUB_TOKEN`: a read-only GitHub token that HR polls with when interns wait for comments on public repositories. Without it, HR polls through the desk's Sprites GitHub connector instead, so it is only needed when that connector isn't set up.
 - `LITESTREAM_ACCESS_KEY_ID`, `LITESTREAM_SECRET_ACCESS_KEY`, `R2_ACCOUNT_ID`: backups of both databases to a Cloudflare R2 bucket named `intern-front-desk-backups` in the person's own Cloudflare account. Set all three in one import, because the first one alone switches backups on, then check `fly logs --app APP` for Litestream errors. Without them the volume is the only copy.
 - `HONCHO_API_KEY`: HR remembers people and earlier internships through Honcho.
 
