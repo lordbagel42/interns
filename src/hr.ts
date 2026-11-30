@@ -878,7 +878,9 @@ export class Hr extends Context.Service<
 					).pipe(Effect.forkDetach);
 					for (const intern of yield* interns.working) {
 						yield* Effect.logInfo(`rejoining ${badge(personaOf(intern))} after a restart`);
-						yield* withSeat(shift(intern, undefined)).pipe(
+						// Teammates are hired without a seat, so they rejoin without one; waiting for a seat would leave the run Pi
+						// Durable already resumed with no desk, and its HR tools would answer "Nobody is listening".
+						yield* (isTeammate(intern) ? shift(intern, undefined) : withSeat(shift(intern, undefined))).pipe(
 							Effect.catchCause((cause) => Effect.logError("rejoining a shift failed", cause)),
 							Effect.forkDetach(),
 						);
