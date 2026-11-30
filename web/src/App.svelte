@@ -16,6 +16,8 @@ import { clock, parseAssignment, type Transcript, tod, toRows, totals } from "$l
 import { view } from "$lib/view.svelte.js";
 
 const key = location.pathname.split("/").filter(Boolean).pop() ?? "";
+/** The system prompt and the context HR handed over show only when the URL ends with ?debug. */
+const debug = new URLSearchParams(location.search).has("debug");
 let data = $state<Transcript | null>(null);
 let missing = $state(false);
 let offline = $state(false);
@@ -120,7 +122,7 @@ onMount(() => {
 				{/if}
 
 				{#if first}
-					<Assignment step={first} {assignment} {start} />
+					<Assignment step={first} {assignment} {start} {debug} />
 				{/if}
 
 				{#each shaped.rows as row (row.id)}

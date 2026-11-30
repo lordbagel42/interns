@@ -6,12 +6,17 @@ import type { Assignment, TextStep } from "$lib/transcript.js";
 import { view } from "$lib/view.svelte.js";
 import ChatMessage from "./chat-message.svelte";
 
-let { step, assignment, start }: { step: TextStep; assignment: Assignment | null; start: number } = $props();
+let {
+	step,
+	assignment,
+	start,
+	debug = false,
+}: { step: TextStep; assignment: Assignment | null; start: number; debug?: boolean } = $props();
 </script>
 
 {#if assignment}
 	<ChatMessage id={step.id} who={assignment.requester} text={assignment.request} at={step.at} {start} person tag="hired an intern">
-		{#if assignment.context.length}
+		{#if debug && assignment.context.length}
 			<Trace.Root class="items-end">
 				<Trace.Collapsible open={view.open.context ?? false} onOpenChange={(o) => (view.open.context = o)} class="items-end">
 					<Trace.CollapsibleTrigger>
@@ -37,6 +42,16 @@ let { step, assignment, start }: { step: TextStep; assignment: Assignment | null
 			</Trace.Root>
 		{/if}
 	</ChatMessage>
-{:else}
+{:else if debug}
 	<ChatMessage id={step.id} who="Intern HR" text={step.text} at={step.at} {start} person tag="assignment" />
+{:else}
+	<ChatMessage
+		id={step.id}
+		who="Intern HR"
+		text="Assignment hidden. Add ?debug to the end of the URL to show it."
+		at={step.at}
+		{start}
+		person
+		tag="assignment"
+	/>
 {/if}
