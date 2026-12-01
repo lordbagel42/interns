@@ -198,6 +198,7 @@ All are optional. Add the line to `.env` and run `fly secrets import --app APP <
 - `HIRE_USERS`: Slack member IDs, separated by commas, who may hire. Empty means everyone in the workspace may. The maintainer always may. People on it may also fire their own intern early and let an intern go for a desk.
 - `GUEST_HIRING`: `true` lets people off `HIRE_USERS` hire and use interns too, but not fire one early or let one go to free a desk. Default off.
 - `AUTO_JOIN_USERS`: member IDs whose "intern" message in a public channel HR is not in makes HR join and hire. Unset means the maintainer; empty means nobody.
+- `INTERN_BROADCASTS`: `false` stops interns' `@channel`, `@here` and `@everyone` from pinging anyone; the mention then posts as plain text. On by default. HR's back office can change it without a restart.
 - HR's back office can change these three from Slack ("HR, turn on guest hiring"); they take effect without a restart.
 - `HR_ADMINS`: member IDs, besides the maintainer, who may give HR's back office orders (read logs, change settings, delete HR's messages).
 - `ORG_NAME`: where the interns "work", as in "an intern at Acme". The default is the Slack workspace's name.

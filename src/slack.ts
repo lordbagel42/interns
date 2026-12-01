@@ -360,6 +360,16 @@ export class Slack extends Context.Service<
 				persona
 					? { username: badge(persona), icon_url: portrait(persona) }
 					: { username: "Intern HR", icon_emoji: ":card_index_dividers:" };
+			/** A broadcast mention: "<!channel>", "<!here>" or "<!everyone>". */
+			const BROADCAST = /<!(channel|here|everyone)\b/;
+			/**
+			 * Who a message that may notify a whole channel is from. Slack turns a broadcast mention into plain text in a
+			 * message that gives the app a custom name and icon (the intern's badge), and keeps it only in a message with the
+			 * bot's own name. So an intern's broadcast mention posts as Intern HR, with the intern named in the text.
+			 */
+			const broadcast = (text: string) => BROADCAST.test(text) && access.broadcasts();
+			const sender = (persona: Persona | undefined, text: string) =>
+				persona && broadcast(text) ? as(undefined) : as(persona);
 
 			// OpenUI cards: the program and $state of each card live in SQLite, and every click re-runs the program with no
 			// model call. Cards have no Query()/Mutation() tools, so a click can only change what the card shows.
@@ -470,9 +480,9 @@ export class Slack extends Context.Service<
 						web.chat.postMessage({
 							channel,
 							thread_ts: threadTs,
-							text,
+							...(persona && broadcast(text) ? { text: `*${badge(persona)}:* ${text}` } : { text }),
 							unfurl_links: false,
-							...as(persona),
+							...sender(persona, text),
 						}),
 					).pipe(Effect.map((r) => r.ts ?? "")),
 				findUser,
@@ -481,9 +491,9 @@ export class Slack extends Context.Service<
 						web.chat.postMessage({
 							channel,
 							...(threadTs ? { thread_ts: threadTs } : {}),
-							text,
+							...(persona && broadcast(text) ? { text: `*${badge(persona)}:* ${text}` } : { text }),
 							unfurl_links: false,
-							...as(persona),
+							...sender(persona, text),
 						}),
 					).pipe(Effect.map((r) => ({ channel: r.channel ?? channel, ts: r.ts ?? "" }))),
 				postBlocks: (channel, threadTs, text, blocks, persona) =>
