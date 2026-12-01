@@ -25,6 +25,37 @@ const DATA_DIR = Config.String("DATA_DIR").pipe(Config.withDefault(`${process.en
 export const settingsFile = (dataDir: string) => `${dataDir}/settings.env`;
 
 /**
+ * Who may do what, read from the settings file at every call so HR's back office changes it without a restart.
+ * HIRE_USERS is the whitelist (empty: off, everyone is on it); GUEST_HIRING=true lets people off it hire too, but not fire
+ * an intern early or let one go for a desk; AUTO_JOIN_USERS may get HR into a channel it is not in by saying "intern"
+ * there (unset: the maintainer; empty: nobody).
+ */
+export const makeAccess = (dataDir: string, maintainer: string) => {
+	const setting = (name: string) => {
+		const file = settingsFile(dataDir);
+		const overrides = existsSync(file) ? parseEnv(readFileSync(file, "utf8")) : {};
+		return overrides[name] ?? process.env[name];
+	};
+	const ids = (name: string) =>
+		(setting(name) ?? "")
+			.split(",")
+			.map((id) => id.trim())
+			.filter((id) => id !== "");
+	const whitelisted = (user: string) => {
+		const list = ids("HIRE_USERS");
+		return list.length === 0 || user === maintainer || list.includes(user);
+	};
+	return {
+		/** On the whitelist: may hire, fire their own intern early and let an intern go for a desk. */
+		whitelisted,
+		canHire: (user: string) => whitelisted(user) || setting("GUEST_HIRING")?.trim().toLowerCase() === "true",
+		autoJoins: (user: string) =>
+			user !== "" &&
+			(setting("AUTO_JOIN_USERS") === undefined ? user === maintainer : ids("AUTO_JOIN_USERS").includes(user)),
+	};
+};
+
+/**
  * Everything the front desk reads from its environment. Other people run this code unchanged on their own Slack, Fly and
  * Sprites accounts (SELFHOST.md), so a setting must not default to one person, workspace or domain. The mail and sites
  * add-ons still do (MAIL_URL, and the domains in mailroom.ts and sites/); both stay off until their secret is set.
@@ -71,8 +102,8 @@ export class AppConfig extends Context.Service<
 		readonly githubToken: Option.Option<Redacted.Redacted>;
 		/** Extra Slack user IDs, besides the maintainer, allowed to file a BUGREPORT in an intern's thread. */
 		readonly bugreportUsers: ReadonlyArray<string>;
-		/** Slack user IDs, besides the maintainer, allowed to hire or rehire an intern. Empty means anyone can hire. */
-		readonly hireUsers: ReadonlyArray<string>;
+		/** HIRE_USERS, GUEST_HIRING and AUTO_JOIN_USERS, read live so the back office changes them without a restart. */
+		readonly access: ReturnType<typeof makeAccess>;
 		/** A Claude Code OAuth token from `claude setup-token`, for the senior engineer; off without it. */
 		readonly claudeToken: Option.Option<Redacted.Redacted>;
 		/** Shared with the intern-mail Worker (mail/): it signs mailbox keys and the Worker's notes; email is off without it. */
@@ -98,6 +129,7 @@ export const AppConfigLive = Layer.effect(
 	Effect.gen(function* () {
 		const dataDir = yield* DATA_DIR;
 		mkdirSync(dataDir, { recursive: true });
+		const maintainer = yield* Config.String("MAINTAINER").pipe(Config.withDefault(""));
 		return {
 			port: yield* Config.Port("PORT").pipe(Config.withDefault(8080)),
 			publicUrl: yield* Config.String("PUBLIC_URL").pipe(Config.withDefault(PUBLIC_URL_DEFAULT)),
@@ -108,7 +140,7 @@ export const AppConfigLive = Layer.effect(
 			slackAppId: yield* Config.String("SLACK_APP_ID"),
 			slackUrl: yield* Config.option(Config.String("SLACK_URL")),
 			orgName: yield* Config.option(Config.String("ORG_NAME")),
-			maintainer: yield* Config.String("MAINTAINER").pipe(Config.withDefault("")),
+			maintainer,
 			semojiUrl: yield* Config.option(Config.String("SEMOJI_URL")),
 			ampWidgetUrl: yield* Config.option(Config.String("AMP_WIDGET_URL")),
 			llmBase: yield* Config.String("LLM_BASE").pipe(Config.withDefault("https://api.fireworks.ai/inference/v1")),
@@ -120,7 +152,6 @@ export const AppConfigLive = Layer.effect(
 			exitReportUrl: yield* Config.option(Config.Redacted("INTERN_EXIT_REPORT_URL")),
 			githubApiBase: yield* Config.String("GITHUB_API_BASE").pipe(Config.withDefault("https://api.github.com")),
 			githubToken: yield* Config.option(Config.Redacted("GITHUB_TOKEN")),
-			hireUsers: yield* userIds("HIRE_USERS"),
 			bugreportUsers: yield* userIds("BUGREPORT_USERS"),
 			claudeToken: yield* Config.option(Config.Redacted("CLAUDE_CODE_OAUTH_TOKEN")),
 			mailSecret: yield* Config.option(Config.Redacted("MAIL_SECRET")),
@@ -132,6 +163,7 @@ export const AppConfigLive = Layer.effect(
 				workspace: "hack-club-interns",
 			})),
 			hrAdmins: yield* userIds("HR_ADMINS"),
+			access: makeAccess(dataDir, maintainer),
 		};
 	}).pipe(
 		Effect.provideServiceEffect(

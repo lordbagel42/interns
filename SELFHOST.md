@@ -83,7 +83,7 @@ Then the person does this:
 
 Slack cannot verify the two request URLs yet, because nothing answers there. Step 7 comes back to it.
 
-Also ask the person for their own Slack member ID (profile, three dots, "Copy member ID"; it starts with `U`) and add `MAINTAINER=` with it to `.env`. The maintainer may always hire, may fire anyone's intern, and may give HR's back office orders. The app also reads the public channels of whoever installed it (the manifest's `user_events`), so when the maintainer installs it, a message of theirs with the word "intern" in a public channel HR is not in makes HR join that channel and hire; HR ignores everyone else's messages there. An app installed before this needs "Reinstall to Workspace" once, by the maintainer.
+Also ask the person for their own Slack member ID (profile, three dots, "Copy member ID"; it starts with `U`) and add `MAINTAINER=` with it to `.env`. The maintainer may always hire, may fire anyone's intern, and may give HR's back office orders. The app also reads the public channels of whoever installed it (the manifest's `user_events`), so when the maintainer installs it, a message of theirs (or of anyone in `AUTO_JOIN_USERS`) with the word "intern" in a public channel HR is not in makes HR join that channel and hire; HR ignores everyone else's messages there. An app installed before this needs "Reinstall to Workspace" once, by the maintainer.
 
 ## 4. Get a Sprites token
 
@@ -195,7 +195,10 @@ Tell the person these six things:
 
 All are optional. Add the line to `.env` and run `fly secrets import --app APP < .env` again, which restarts the front desk with it. Do not pass a token on the command line.
 
-- `HIRE_USERS`: Slack member IDs, separated by commas, who may hire. Empty means everyone in the workspace may. The maintainer always may.
+- `HIRE_USERS`: Slack member IDs, separated by commas, who may hire. Empty means everyone in the workspace may. The maintainer always may. People on it may also fire their own intern early and let an intern go for a desk.
+- `GUEST_HIRING`: `true` lets people off `HIRE_USERS` hire and use interns too, but not fire one early or let one go to free a desk. Default off.
+- `AUTO_JOIN_USERS`: member IDs whose "intern" message in a public channel HR is not in makes HR join and hire. Unset means the maintainer; empty means nobody.
+- HR's back office can change these three from Slack ("HR, turn on guest hiring"); they take effect without a restart.
 - `HR_ADMINS`: member IDs, besides the maintainer, who may give HR's back office orders (read logs, change settings, delete HR's messages).
 - `ORG_NAME`: where the interns "work", as in "an intern at Acme". The default is the Slack workspace's name.
 - `PUBLIC_URL`: the front desk's address when it has a custom domain. The default is `https://APP.fly.dev`.

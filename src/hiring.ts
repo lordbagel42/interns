@@ -9,10 +9,6 @@ import { watchLink } from "./progress.ts";
 import { type ContextLine, type MessageEvent, Slack } from "./slack.ts";
 import { count } from "./telemetry.ts";
 
-/** Who may hire: an empty HIRE_USERS list leaves the door open; a filled one adds the maintainer plus the IDs it names. */
-export const canHire = (user: string, maintainer: string, extra: ReadonlyArray<string>) =>
-	extra.length === 0 || user === maintainer || extra.includes(user);
-
 /** Hiring: a new intern or team for a request, a rehire, and a coordinator's hire_teammate. */
 export const makeHiring = (hr: {
 	readonly watchUrl: (intern: Intern) => string;

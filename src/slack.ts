@@ -146,8 +146,8 @@ export class Slack extends Context.Service<
 		 */
 		join(channel: string): Effect.Effect<void>;
 		/**
-		 * Whether HR handles this message. A public channel HR is not in sends only the maintainer's messages (their
-		 * `user_events` in slack/manifest.json): HR takes the maintainer's "intern" message there, or a mention inviting HR,
+		 * Whether HR handles this message. A public channel HR is not in sends only messages the app's installer can read
+		 * (their `user_events` in slack/manifest.json): HR takes an AUTO_JOIN_USERS "intern" message there, or a mention inviting HR,
 		 * and drops the rest without a trace. Everything in a channel HR is in, a DM or a private channel counts.
 		 */
 		hears(event: MessageEvent): Effect.Effect<boolean>;
@@ -244,7 +244,7 @@ export class Slack extends Context.Service<
 	static readonly layer = Layer.effect(
 		Slack,
 		Effect.gen(function* () {
-			const { slackToken, slackUserToken, slackUrl, orgName, maintainer } = yield* AppConfig;
+			const { slackToken, slackUserToken, slackUrl, orgName, access } = yield* AppConfig;
 			const sql = yield* SqlClient.SqlClient;
 			const clientOptions = {
 				// The default retries for half an hour; a stuck call should fail fast and show up in the logs.
@@ -431,7 +431,7 @@ export class Slack extends Context.Service<
 					return is;
 				});
 			const hears = (event: MessageEvent) =>
-				event.type === "app_mention" || (event.user === maintainer && /\binterns?\b/i.test(event.text ?? ""))
+				event.type === "app_mention" || (access.autoJoins(event.user ?? "") && /\binterns?\b/i.test(event.text ?? ""))
 					? Effect.succeed(true)
 					: member(event.channel);
 			/**

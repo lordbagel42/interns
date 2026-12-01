@@ -16,7 +16,7 @@ export const makeWaitlist = (hr: {
 	readonly dismiss: (intern: Intern, because: string) => Effect.Effect<void>;
 }) =>
 	Effect.gen(function* () {
-		const { maxInterns } = yield* AppConfig;
+		const { maxInterns, access } = yield* AppConfig;
 		const interns = yield* Interns;
 		const slack = yield* Slack;
 		const { onShift, lingering, stints, dismiss } = hr;
@@ -37,7 +37,8 @@ export const makeWaitlist = (hr: {
 				yield* dismiss(done.value, "to make room for another intern");
 				return Effect.void;
 			}
-			const working = yield* interns.working;
+			// Guests off the whitelist wait their turn; only people on it may let someone else's intern go.
+			const working = access.whitelisted(userId) ? yield* interns.working : [];
 			const nonce = randomUUID();
 			const rows = yield* Effect.forEach(working, (i) =>
 				Effect.gen(function* () {
@@ -63,7 +64,10 @@ export const makeWaitlist = (hr: {
 					};
 				}),
 			);
-			const text = "All interns are busy. You're next in line, or let one of them go to make room.";
+			const text =
+				working.length > 0
+					? "All interns are busy. You're next in line, or let one of them go to make room."
+					: "All interns are busy. You're next in line.";
 			const ts = yield* slack
 				.postBlocks(channel, threadTs, text, [{ type: "section", text: { type: "mrkdwn", text } }, ...rows])
 				.pipe(Effect.orElseSucceed(() => ""));
@@ -106,7 +110,7 @@ export const makeWaitlist = (hr: {
 						"This offer has expired: a desk already opened up, or HR restarted since. If you're still waiting for an intern, ask again.",
 					);
 				// Only the person waiting can trade someone else's intern for a desk.
-				if (offer.userId !== userId)
+				if (offer.userId !== userId || !access.whitelisted(userId))
 					return yield* refuse(`Only <@${offer.userId}>, who's waiting for a desk, can let an intern go here.`);
 				const intern = yield* interns.byNumber(number);
 				if (Option.isNone(intern) || intern.value.status !== "working")

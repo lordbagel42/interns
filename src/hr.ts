@@ -16,9 +16,9 @@ import { makeDesks } from "./desks.ts";
 import { makeElsewhere } from "./elsewhere.ts";
 import { makeEngineers } from "./engineers.ts";
 import { makeEyes } from "./eyes.ts";
-import { makeFiring } from "./firing.ts";
+import { fireRefusal, makeFiring } from "./firing.ts";
 import { Github } from "./github.ts";
-import { canHire, makeHiring } from "./hiring.ts";
+import { makeHiring } from "./hiring.ts";
 import { decodeTrigger, describeWait, encodeTrigger, parseLeave } from "./leave.ts";
 import { makeLeaves } from "./leaves.ts";
 import { Llm } from "./llm.ts";
@@ -65,7 +65,7 @@ export class Hr extends Context.Service<
 	static readonly layer = Layer.effect(
 		Hr,
 		Effect.gen(function* () {
-			const { maxInterns, publicUrl, bugreportUsers, hireUsers, maintainer } = yield* AppConfig;
+			const { maxInterns, publicUrl, bugreportUsers, access, maintainer } = yield* AppConfig;
 			const watchUrl = (i: Intern) => `${publicUrl}/interns/${i.viewKey}`;
 			const slack = yield* Slack;
 			const office = yield* Office;
@@ -633,12 +633,10 @@ export class Hr extends Context.Service<
 						const boss = crew.find((i) => crew.some((m) => m.team === i.number && m.number !== i.number));
 						const targets = named.length > 0 ? named : boss ? [boss] : crew;
 						if (to === "fire") {
-							// Only whoever hired them (or the maintainer) gets to end someone else's internship.
-							if (who !== lead.requester && user !== maintainer) {
-								yield* slack
-									.post(event.channel, threadTs, `Only ${lead.requester}, who hired ${names}, can fire them.`)
-									.pipe(Effect.ignore);
-								return yield* decide("fire refused: not the hirer");
+							const refusal = fireRefusal(user, who, lead.requester, names, maintainer, access.whitelisted);
+							if (refusal) {
+								yield* slack.post(event.channel, threadTs, refusal).pipe(Effect.ignore);
+								return yield* decide(`fire refused: ${refusal}`);
 							}
 							for (const intern of targets) yield* dismiss(intern, `by ${who}`);
 							yield* slack.react(event.channel, event.ts, "wave");
@@ -684,7 +682,7 @@ export class Hr extends Context.Service<
 							return yield* decide(`reply passed to ${targets.map((i) => i.name).join(", ")}`);
 						}
 						// "Another intern for this" joins the lead's team at their desk; a separate hire is the fallback.
-						if (canHire(user, maintainer, hireUsers) && (yield* teammateFor(lead, who, text, count ?? 1))) {
+						if (access.canHire(user) && (yield* teammateFor(lead, who, text, count ?? 1))) {
 							yield* slack.react(event.channel, event.ts, "eyes");
 							return yield* decide(`new request: ${count ?? 1} teammate(s) for ${badge(personaOf(lead))}`);
 						}
@@ -723,7 +721,7 @@ export class Hr extends Context.Service<
 				);
 				if (rehireMatch) {
 					if (!(yield* slack.confirm(event))) return yield* decide("Slack could not confirm it");
-					if (!canHire(user, maintainer, hireUsers)) {
+					if (!access.canHire(user)) {
 						const keeper = maintainer ? yield* slack.userName(maintainer) : "whoever runs Intern HR";
 						yield* slack
 							.post(
@@ -818,7 +816,7 @@ export class Hr extends Context.Service<
 							.pipe(Effect.ignore);
 					return yield* release;
 				}
-				if (!canHire(user, maintainer, hireUsers)) {
+				if (!access.canHire(user)) {
 					yield* decide("hire refused: not on HIRE_USERS");
 					return yield* release;
 				}
