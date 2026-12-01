@@ -367,8 +367,9 @@ export class Slack extends Context.Service<
 			 * message that gives the app a custom name and icon (the intern's badge), and keeps it only in a message with the
 			 * bot's own name. So an intern's broadcast mention posts as Intern HR, with the intern named in the text.
 			 */
+			const broadcast = (text: string) => BROADCAST.test(text) && access.broadcasts();
 			const sender = (persona: Persona | undefined, text: string) =>
-				persona && BROADCAST.test(text) ? as(undefined) : as(persona);
+				persona && broadcast(text) ? as(undefined) : as(persona);
 
 			// OpenUI cards: the program and $state of each card live in SQLite, and every click re-runs the program with no
 			// model call. Cards have no Query()/Mutation() tools, so a click can only change what the card shows.
@@ -479,7 +480,7 @@ export class Slack extends Context.Service<
 						web.chat.postMessage({
 							channel,
 							thread_ts: threadTs,
-							...(persona && BROADCAST.test(text) ? { text: `*${badge(persona)}:* ${text}` } : { text }),
+							...(persona && broadcast(text) ? { text: `*${badge(persona)}:* ${text}` } : { text }),
 							unfurl_links: false,
 							...sender(persona, text),
 						}),
@@ -490,7 +491,7 @@ export class Slack extends Context.Service<
 						web.chat.postMessage({
 							channel,
 							...(threadTs ? { thread_ts: threadTs } : {}),
-							...(persona && BROADCAST.test(text) ? { text: `*${badge(persona)}:* ${text}` } : { text }),
+							...(persona && broadcast(text) ? { text: `*${badge(persona)}:* ${text}` } : { text }),
 							unfurl_links: false,
 							...sender(persona, text),
 						}),
