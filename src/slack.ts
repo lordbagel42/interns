@@ -116,6 +116,16 @@ export const ignoredByRfc = (raw: string | undefined, botUserId: string) => {
 	return /^(<>|&lt;&gt;)/.test(text) || /<!(subteam\^|here|channel|everyone)/.test(text);
 };
 
+/**
+ * Whether a message that doesn't mention HR still calls on it: "intern" asks for an intern, and "HR" (capitals, as a
+ * word) talks to HR itself. One that opens by mentioning someone else ("@Amp make the interns …") is for them.
+ */
+export const callsHR = (text: string, raw: string, botUserId: string) => {
+	const first = /^\s*<@([A-Z0-9]+)(?:\|[^>]*)?>/.exec(raw)?.[1];
+	if (first !== undefined && first !== botUserId && !raw.includes(`<@${botUserId}>`)) return false;
+	return /\binterns?\b/i.test(text) || /\bHR\b/.test(text);
+};
+
 /** "@Intern HR !stop": ends the current turn in that thread, not the conversation (RFC i, rule 2). */
 export const isStop = (raw: string | undefined, botUserId: string) =>
 	new RegExp(`^\\s*<@${botUserId}>\\s*!stop\\b`, "i").test(raw ?? "");

@@ -29,7 +29,7 @@ import { badge } from "./persona.ts";
 import { planBlocks, watchLink } from "./progress.ts";
 import { makeQuickReply } from "./quick-reply.ts";
 import { onShiftClock, SHIFT, SHIFT_MS } from "./shift-clock.ts";
-import { ignoredByRfc, isStop, type MessageEvent, Slack } from "./slack.ts";
+import { callsHR, ignoredByRfc, isStop, type MessageEvent, Slack } from "./slack.ts";
 import { type BoardView, isTeammate, makeTeams } from "./team.ts";
 import { handInOf, steeredSince } from "./timeline.ts";
 import { makeWaitlist } from "./waitlist.ts";
@@ -769,9 +769,8 @@ export class Hr extends Context.Service<
 					event.channel_type === "im" ||
 					event.type === "app_mention" ||
 					text.includes(`<@${slack.botUserId}>`);
-				// "intern" asks for an intern; "HR" (capitals, as a word) talks to HR itself, which triage sends to the back office.
-				if (!direct && !/\binterns?\b/i.test(text) && !/\bHR\b/.test(text))
-					return yield* decide('not addressed: no mention, DM, "intern" or "HR"');
+				if (!direct && !callsHR(text, event.slackText ?? text, slack.botUserId))
+					return yield* decide('not addressed: no "intern" or "HR", or it opens with someone else');
 				const seen = Date.now();
 				if (!confirmed && !(yield* slack.confirm(event))) {
 					return yield* decide("Slack could not confirm it");

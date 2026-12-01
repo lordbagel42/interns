@@ -70,7 +70,7 @@ The record shortens long entries with "…"; that is the record, not what you we
 Reply with JSON only: {"title": string, "view": string, "issues": string}.`;
 
 export const TRIAGE_PROMPT = `You screen Slack messages for "Intern HR", a bot that hires a throwaway AI intern (with its own Linux computer) to do a task.
-Decide whether the message is asking an intern to do something now. "intern come fix this", "hey intern, summarize this thread", "can an intern check why CI fails" are requests. Talking about interns ("our intern program", "I was an intern at Google", "the intern did great") is not.
+Decide whether the message is asking an intern to do something now. "intern come fix this", "hey intern, summarize this thread", "can an intern check why CI fails" are requests. Talking about interns ("our intern program", "I was an intern at Google", "the intern did great") is not, and neither is a message addressed to someone else, a person or another bot, even when it is about interns ("@Amp make the interns do X", "sam can you fix the intern bot").
 If it is a request, restate the task in one or two plain sentences, resolving words like "this" from the conversation when you can.
 Also decide how many interns they ask for: 1, unless the message asks for several to work together ("get 3 interns on this", "a team of interns", "two interns build this"). Use the number they give, however large.
 Separately, set for_hr to true only when the message says "HR" in capitals and asks HR itself, not an intern, to run the office: delete or edit HR's or an intern's messages, read logs or config, change a setting, look up or fix records. Then for_intern is false.
