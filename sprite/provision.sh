@@ -63,6 +63,8 @@ log "headless chromium and agent-browser"
 # Chromium that matches its version.
 npm install --prefix /home/sprite --no-save --no-package-lock playwright >/dev/null 2>&1
 /home/sprite/node_modules/.bin/playwright install --with-deps chromium >/dev/null 2>&1
+# Node looks for packages in every parent folder, so this lets a script in /tmp or anywhere else import them too.
+sudo ln -sfn /home/sprite/node_modules /node_modules
 # The same Chromium as a plain `chromium` command, for scripts and tools that look for one on PATH.
 CHROME=$(ls -d /home/sprite/.cache/ms-playwright/chromium-*/chrome-linux*/chrome 2>/dev/null | sort -V | tail -1)
 [ -n "$CHROME" ] && sudo ln -sf "$CHROME" /usr/local/bin/chromium
