@@ -41,7 +41,8 @@ export const makeElsewhere = Effect.gen(function* () {
 			const sent = sentElsewhere.get(intern.number) ?? 0;
 			if (sent >= 40) return "You have posted 40 messages outside your thread already. Stop and use say.";
 			const link = /archives\/([A-Z0-9]+)(?:\/p(\d{10})(\d{6}))?(?:.*[?&]thread_ts=(\d+\.\d+))?/.exec(to);
-			const id = /^<?[@#]?([CGDU][A-Z0-9]{8,})(?:\|[^>]*)?>?$/.exec(to.trim())?.[1];
+			const id =
+				/^<?[@#]?([CGDU][A-Z0-9]{8,})(?:\|[^>]*)?>?$/.exec(to.trim())?.[1] ?? /\/team\/(U[A-Z0-9]{8,})/.exec(to)?.[1];
 			let channel: string | undefined;
 			let threadTs: string | undefined;
 			if (link) {
@@ -50,7 +51,7 @@ export const makeElsewhere = Effect.gen(function* () {
 			} else if (id) channel = id;
 			else channel = yield* slack.findUser(to);
 			if (!channel)
-				return `Nobody in Slack is called "${to}". Use a Slack link, or the person's name as Slack shows it.`;
+				return `HR doesn't know anyone called "${to}". Use their Slack user ID (U…), which users.info or a mention in a thread shows, or a Slack link.`;
 			if (channel === intern.channel && threadTs === intern.threadTs) return "That is your own thread. Use say.";
 			const where = yield* slack.send(channel, threadTs, text, personaOf(intern));
 			sentElsewhere.set(intern.number, sent + 1);

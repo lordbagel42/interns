@@ -84,7 +84,7 @@ export const internTools = (office: {
 		parameters: obj({
 			to: str({
 				description:
-					"Where to post: a Slack link to a message or thread (replies in that thread), a link to a channel (posts at the top), or a person's name or @name (a DM).",
+					"Where to post: a Slack link to a message or thread (replies in that thread), a link to a channel (posts at the top), or a person (a DM): their user ID (U…) always works, their name only once HR has seen them.",
 			}),
 			text: str(),
 		}),

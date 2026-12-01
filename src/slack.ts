@@ -280,11 +280,17 @@ export class Slack extends Context.Service<
 			const org = Option.getOrElse(orgName, () => auth.team ?? "the company");
 			yield* Effect.logInfo(`Slack connected as ${auth.user} (${botUserId}) in ${auth.team}`);
 
+			/** Everyone HR has looked up, by lowercased names. users.list can't list an org-wide install's members. */
+			const seen = new Map<string, string>();
+			const learn = (id: string, u?: { name?: string; real_name?: string; profile?: { display_name?: string } }) => {
+				for (const n of [u?.profile?.display_name, u?.real_name, u?.name]) if (n) seen.set(n.toLowerCase(), id);
+			};
 			const names = new Map<string, string>();
 			const userName = (id: string) =>
 				names.has(id)
 					? Effect.succeed(names.get(id) as string)
 					: call("users.info", () => web.users.info({ user: id })).pipe(
+							Effect.tap((r) => Effect.sync(() => learn(id, r.user))),
 							Effect.map((r) => r.user?.profile?.display_name || r.user?.real_name || r.user?.name || id),
 							Effect.tap((name) => Effect.sync(() => names.set(id, name))),
 							Effect.orElseSucceed(() => id),
@@ -295,6 +301,7 @@ export class Slack extends Context.Service<
 				handles.has(id)
 					? Effect.succeed(handles.get(id) as string)
 					: call("users.info", () => web.users.info({ user: id })).pipe(
+							Effect.tap((r) => Effect.sync(() => learn(id, r.user))),
 							Effect.map((r) => r.user?.name || id),
 							Effect.tap((handle) => Effect.sync(() => handles.set(id, handle))),
 							Effect.orElseSucceed(() => id),
@@ -304,6 +311,8 @@ export class Slack extends Context.Service<
 			let members: { at: number; byName: Map<string, string> } = { at: 0, byName: new Map() };
 			const findUser = (name: string) =>
 				Effect.gen(function* () {
+					const key = name.trim().replace(/^@/, "").toLowerCase();
+					if (seen.has(key)) return seen.get(key);
 					if (Date.now() - members.at > 600_000) {
 						const byName = new Map<string, string>();
 						let cursor: string | undefined;
@@ -317,7 +326,7 @@ export class Slack extends Context.Service<
 						} while (cursor);
 						members = { at: Date.now(), byName };
 					}
-					return members.byName.get(name.trim().replace(/^@/, "").toLowerCase());
+					return members.byName.get(key);
 				}).pipe(Effect.orElseSucceed(() => undefined));
 
 			// Slack shows mentions as <@U123>; the model reads names better.
