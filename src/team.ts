@@ -94,7 +94,19 @@ export const makeTeams = Effect.gen(function* () {
 		switch (request.action) {
 			case "message": {
 				await me.post(channel, request.text);
-				const mates = crew.filter((i) => i.number !== intern.number && i.status === "working");
+				const working = crew.filter((i) => i.number !== intern.number && i.status === "working");
+				// A teammate who has handed in waits for their thread, not the team: a broadcast would wake them for nothing.
+				const handedIn = await Promise.all(
+					working.map((i) =>
+						Effect.runPromise(
+							office.timeline(i.conversationId).pipe(
+								Effect.map((steps) => steps.findLast((s) => s.kind === "tool")?.name === "hand_in"),
+								Effect.orElseSucceed(() => false),
+							),
+						),
+					),
+				);
+				const mates = working.filter((_, n) => !handedIn[n]);
 				for (const mate of mates)
 					await Effect.runPromise(office.steer(mate.conversationId, `[Team] ${intern.name}: ${request.text}`));
 				return mates.length > 0
