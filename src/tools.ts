@@ -36,6 +36,15 @@ export const internTools = (office: {
 	readonly semojiUrl: string | undefined;
 }) => {
 	const { desks, watches, stopWatches, stepsOf, semojiUrl } = office;
+	/**
+	 * The intern's desk. Right after a front-desk restart, Pi Durable resumes interns' runs before HR has rejoined them
+	 * all, so a tool call can land before its desk is back: wait up to two minutes for it instead of answering no one.
+	 */
+	const deskOf = async (conversationId: number) => {
+		for (let waited = 0; waited < 120 && !desks.has(conversationId); waited++)
+			await new Promise((r) => setTimeout(r, 1000));
+		return desks.get(conversationId);
+	};
 
 	/** Slack splits a message's text past about 4,000 characters into several messages. */
 	const SAY_LIMIT = 4000;
@@ -53,7 +62,7 @@ export const internTools = (office: {
 						},
 					],
 				};
-			const desk = desks.get(api.conversationId);
+			const desk = await deskOf(api.conversationId);
 			if (!desk)
 				return {
 					output: [
@@ -80,7 +89,7 @@ export const internTools = (office: {
 			text: str(),
 		}),
 		execute: async (args, api) => {
-			const desk = desks.get(api.conversationId);
+			const desk = await deskOf(api.conversationId);
 			const text = desk
 				? await desk.message(args.to, args.text).catch((e) => `Could not post: ${String(e).slice(0, 200)}`)
 				: "Nobody is listening right now; keep working.";
@@ -96,7 +105,7 @@ export const internTools = (office: {
 			message: str({ description: 'The Slack link to your message, or "last" for your most recent one.' }),
 		}),
 		execute: async (args, api) => {
-			const desk = desks.get(api.conversationId);
+			const desk = await deskOf(api.conversationId);
 			const text = desk
 				? await desk.unsend(args.message).catch((e) => `Could not delete it: ${String(e).slice(0, 200)}`)
 				: "Nobody is listening right now; keep working.";
@@ -156,7 +165,7 @@ export const internTools = (office: {
 			}),
 		}),
 		execute: async (args, api) => {
-			desks.get(api.conversationId)?.handIn({
+			(await deskOf(api.conversationId))?.handIn({
 				result: args.result,
 				mood: args.mood as Mood,
 				lastWords: args.last_words,
@@ -181,7 +190,7 @@ export const internTools = (office: {
 			task: str({ description: "What you do when you wake. HR gives you this text as your next task." }),
 		}),
 		execute: async (args, api) => {
-			const desk = desks.get(api.conversationId);
+			const desk = await deskOf(api.conversationId);
 			if (!desk)
 				return {
 					output: [{ type: "text" as const, text: "Nobody is listening right now; keep working." }],
@@ -238,7 +247,7 @@ export const internTools = (office: {
 		}),
 		execute: async (args, api) => {
 			const reply = (text: string) => ({ output: [{ type: "text" as const, text }] });
-			const desk = desks.get(api.conversationId);
+			const desk = await deskOf(api.conversationId);
 			if (!desk || !api.env) return reply("Nobody is listening right now; mention the file in your hand-in.");
 			const file = await api.env.readBinaryFile(args.path, context);
 			if (!file.ok) return reply(`Could not read ${args.path}: ${JSON.stringify(file.error)}`);
@@ -258,7 +267,7 @@ export const internTools = (office: {
 			program: str({ description: "The OpenUI Lang program, starting with root = Root([...])." }),
 		}),
 		execute: async (args, api) => {
-			const desk = desks.get(api.conversationId);
+			const desk = await deskOf(api.conversationId);
 			const text = desk ? await desk.card(args.program) : "Nobody is listening right now; keep working.";
 			return { output: [{ type: "text", text }] };
 		},
@@ -355,7 +364,7 @@ export const internTools = (office: {
 			const kinds = WATCH_KINDS.filter((kind) => asked.some((a) => aliases[a] === kind));
 			if (kinds.length === 0)
 				return reply(`I don't know those events ("${args.kinds}"). Use some of: ${WATCH_KINDS.join(", ")}.`);
-			const desk = desks.get(api.conversationId);
+			const desk = await deskOf(api.conversationId);
 			if (!desk) return reply("Nobody is listening right now; keep working.");
 			const started = await desk
 				.watch({ repo: args.repo, kinds, author: args.author, seconds: args.seconds ?? 300 })
@@ -395,8 +404,9 @@ export const internTools = (office: {
 	});
 
 	const onBoard = async (conversationId: number, request: TeamRequest) =>
-		(await desks
-			.get(conversationId)
+		(await (
+			await deskOf(conversationId)
+		)
 			?.team(request)
 			.catch((e: unknown) => `The board refused that: ${e instanceof Error ? e.message : String(e)}`)) ??
 		"Nobody is listening right now; keep working.";
@@ -474,7 +484,7 @@ export const internTools = (office: {
 				{
 					type: "text",
 					text: await (
-						desks.get(api.conversationId)?.askEngineer(args.question, args.context, args.big === true) ??
+						(await deskOf(api.conversationId))?.askEngineer(args.question, args.context, args.big === true) ??
 						Promise.resolve("Nobody is listening right now; keep working.")
 					).catch((e: unknown) => `The senior engineer did not answer (${String(e)}). Solve it yourself.`),
 				},
@@ -499,7 +509,7 @@ If Slack says missing_scope, the bot lacks that permission: tell the thread whic
 		}),
 		execute: async (args, api) => {
 			const reply = (text: string) => ({ output: [{ type: "text" as const, text }] });
-			const desk = desks.get(api.conversationId);
+			const desk = await deskOf(api.conversationId);
 			if (!desk) return reply("Nobody is listening right now; keep working.");
 			let parsed: unknown;
 			try {
@@ -535,7 +545,7 @@ If Slack says missing_scope, the bot lacks that permission: tell the thread whic
 		}),
 		execute: async (args, api) => {
 			const reply = (text: string) => ({ output: [{ type: "text" as const, text }] });
-			const desk = desks.get(api.conversationId);
+			const desk = await deskOf(api.conversationId);
 			if (!desk) return reply("Nobody is listening right now; keep working.");
 			return desk
 				.searchSlack({
@@ -563,7 +573,7 @@ If Slack says missing_scope, the bot lacks that permission: tell the thread whic
 		}),
 		execute: async (args, api) => {
 			const reply = (text: string) => ({ output: [{ type: "text" as const, text }] });
-			const desk = desks.get(api.conversationId);
+			const desk = await deskOf(api.conversationId);
 			if (!desk || !api.env) return reply("Nobody is listening right now; keep working.");
 			const data = await desk.slackFile(args.url).then(
 				(value) => value,
@@ -591,7 +601,7 @@ If Slack says missing_scope, the bot lacks that permission: tell the thread whic
 		}),
 		execute: async (args, api) => {
 			const reply = (text: string) => ({ output: [{ type: "text" as const, text }] });
-			const desk = desks.get(api.conversationId);
+			const desk = await deskOf(api.conversationId);
 			if (!desk || !api.env) return reply("Nobody is listening right now; keep working.");
 			let out = "";
 			const command = args.stop
