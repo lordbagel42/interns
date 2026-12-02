@@ -6,7 +6,7 @@ source: false
 artifacts: [openobserve, q.ts, AGENTS.md]
 services:
   openobserve:
-    command: sh -c 'ZO_HTTP_PORT="$PORT" ZO_DATA_DIR="$AMP_DEPLOYMENT_DATA_DIRECTORY" ZO_WEB_URL="${AMP_DEPLOYMENT_URL%/}" exec ./openobserve'
+    command: sh -c 'ZO_HTTP_PORT="$PORT" ZO_DATA_DIR="$AMP_DEPLOYMENT_DATA_DIRECTORY" exec ./openobserve'
     env:
       ZO_HTTP_ADDR: 0.0.0.0
       ZO_GRPC_ADDR: 127.0.0.1

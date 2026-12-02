@@ -6,8 +6,7 @@ source: false
 artifacts: [otelcol-contrib, config.yaml, errors.ts, AGENTS.md]
 services:
   collector:
-    # OpenObserve's root user, which the Box gives every deployment, signs the collector's requests to it.
-    command: sh -c 'export OPENOBSERVE_AUTH="$(printf %s "$ZO_ROOT_USER_EMAIL:$ZO_ROOT_USER_PASSWORD" | base64 -w0)" && exec ./otelcol-contrib --config config.yaml'
+    command: ./otelcol-contrib --config config.yaml
     env: &env
       ERRORS_PORT: "14318"
       # The observe deployment's port on this Box.

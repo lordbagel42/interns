@@ -4,6 +4,11 @@
 extensions:
   bearertokenauth:
     token: ${env:OTEL_TOKEN}
+  # OpenObserve's root user, which the Box gives every deployment.
+  basicauth/openobserve:
+    client_auth:
+      username: ${env:ZO_ROOT_USER_EMAIL}
+      password: ${env:ZO_ROOT_USER_PASSWORD}
 
 receivers:
   otlp:
@@ -31,15 +36,15 @@ processors:
 exporters:
   otlp_http/openobserve:
     endpoint: http://127.0.0.1:${env:OPENOBSERVE_PORT}/api/default
-    headers:
-      Authorization: Basic ${env:OPENOBSERVE_AUTH}
+    auth:
+      authenticator: basicauth/openobserve
   otlp_http/errors:
     endpoint: http://127.0.0.1:${env:ERRORS_PORT}
     encoding: json
     compression: none
 
 service:
-  extensions: [bearertokenauth]
+  extensions: [bearertokenauth, basicauth/openobserve]
   telemetry:
     metrics:
       level: none
