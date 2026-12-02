@@ -207,8 +207,10 @@ export class Hr extends Context.Service<
 								}),
 								(s) => {
 									relayed.add(s.id);
-									// "Now the hiring side:" before a tool call is narration; the transcript page keeps it.
-									if (s.kind !== "text" || quiet || s.aside) return Effect.void;
+									// "Now the hiring side:" before a tool call is narration; the transcript page keeps it. So is a
+									// tool call the model wrote out as text ("say</arg_value>…"), which would only be garbage in Slack.
+									if (s.kind !== "text" || quiet || s.aside || /<\/?(arg_key|arg_value|tool_call)>/.test(s.text))
+										return Effect.void;
 									return post(s.text);
 								},
 								{ discard: true },
