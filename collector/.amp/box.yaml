@@ -6,10 +6,12 @@ source: false
 artifacts: [otelcol-contrib, config.yaml, errors.ts, AGENTS.md]
 services:
   collector:
-    command: sh -c 'mkdir -p "$AMP_DEPLOYMENT_DATA_DIRECTORY/otel" && exec ./otelcol-contrib --config config.yaml'
-    env:
+    # OpenObserve's root user, which the Box gives every deployment, signs the collector's requests to it.
+    command: sh -c 'OPENOBSERVE_AUTH="$(printf %s "$ZO_ROOT_USER_EMAIL:$ZO_ROOT_USER_PASSWORD" | base64 -w0)" exec ./otelcol-contrib --config config.yaml'
+    env: &env
       ERRORS_PORT: "14318"
+      # The observe deployment's port on this Box.
+      OPENOBSERVE_PORT: "3002"
   errors:
     command: node errors.ts
-    env:
-      ERRORS_PORT: "14318"
+    env: *env

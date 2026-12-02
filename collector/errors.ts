@@ -1,21 +1,18 @@
 import { createHash } from "node:crypto";
-import { createReadStream, readdirSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 
 /**
  * The collector's error desk. The collector sends it every failed span and every ERROR or worse log record as OTLP JSON.
  * It groups them by fingerprint in errors.sqlite, and when a group is new, or comes back after it was marked fixed, it
- * posts the group with a sample and its trace to ERROR_WEBHOOK_URL. It listens on 127.0.0.1 only; AGENTS.md lists the
- * API that the thread fixing errors calls through `amp boxes exec`.
+ * posts the group with a sample and its trace, read from OpenObserve, to ERROR_WEBHOOK_URL. It listens on 127.0.0.1
+ * only; observe/q.ts is its command line.
  */
 const port = Number(process.env.ERRORS_PORT ?? 14318);
 const dataDir = process.env.AMP_DEPLOYMENT_DATA_DIRECTORY ?? ".";
-const otelDir = join(dataDir, "otel");
 const webhook = process.env.ERROR_WEBHOOK_URL;
-/** A group is reported this long after it first shows up, so the rest of its trace has reached the files. */
+/** A group is reported this long after it first shows up, so the rest of its trace has reached OpenObserve. */
 const SETTLE_MS = 60_000;
 /** At most one report this often: Amp's webhooks take 10 events a minute. */
 const SEND_EVERY_MS = 10_000;
@@ -271,60 +268,47 @@ const ingest = (path: string, body: unknown) => {
 	return found.length;
 };
 
-/** Every file the collector wrote for a signal, newest first: the live file, then its rotated backups. */
-const files = (signal: "traces" | "logs") => {
-	try {
-		return readdirSync(otelDir)
-			.filter((f) => f.startsWith(`${signal}`) && f.endsWith(".jsonl"))
-			.map((f) => join(otelDir, f))
-			.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
-	} catch {
-		return [];
-	}
+const openobserve = `http://127.0.0.1:${process.env.OPENOBSERVE_PORT ?? 5080}/api/default/_search`;
+const openobserveAuth = `Basic ${Buffer.from(`${process.env.ZO_ROOT_USER_EMAIL}:${process.env.ZO_ROOT_USER_PASSWORD}`).toString("base64")}`;
+
+/** Rows from OpenObserve, which the collector also sends everything to, in the hour around `at`. */
+const search = async (type: "traces" | "logs", sql: string, at: number) => {
+	const res = await fetch(`${openobserve}?type=${type}`, {
+		method: "POST",
+		headers: { authorization: openobserveAuth, "content-type": "application/json" },
+		body: JSON.stringify({
+			query: { sql, size: 200, start_time: (at - 3_600_000) * 1000, end_time: (at + 600_000) * 1000 },
+		}),
+		signal: AbortSignal.timeout(20_000),
+	});
+	if (!res.ok) throw new Error(`OpenObserve answered HTTP ${res.status}`);
+	return ((await res.json()) as { hits: Attributes[] }).hits;
 };
 
-/**
- * The spans of one trace and the log records written in it, from the collector's files. Rotated files go back two
- * weeks; `maxFiles` bounds how far back to read, newest first.
- */
-const traceOf = async (traceId: string, maxFiles = 3) => {
-	const spans: Attributes[] = [];
-	const logs: Attributes[] = [];
-	for (const signal of ["traces", "logs"] as const) {
-		for (const file of files(signal).slice(0, maxFiles)) {
-			const lines = createInterface({ input: createReadStream(file), crlfDelay: Number.POSITIVE_INFINITY });
-			for await (const line of lines) {
-				if (!line.includes(traceId)) continue;
-				const batch = JSON.parse(line) as Traces & Logs;
-				for (const rs of batch.resourceSpans ?? [])
-					for (const ss of rs.scopeSpans ?? [])
-						for (const s of ss.spans ?? [])
-							if (s.traceId === traceId)
-								spans.push({
-									name: s.name,
-									spanId: s.spanId,
-									parentSpanId: s.parentSpanId,
-									start: new Date(nanos(s.startTimeUnixNano)).toISOString(),
-									durationMs: (Number(s.endTimeUnixNano ?? 0) - Number(s.startTimeUnixNano ?? 0)) / 1e6,
-									status: s.status?.code === 2 ? `ERROR ${s.status.message ?? ""}`.trim() : undefined,
-									attributes: attributesOf(s.attributes),
-									events: s.events?.map((e) => ({ name: e.name, ...attributesOf(e.attributes) })),
-								});
-				for (const rl of batch.resourceLogs ?? [])
-					for (const sl of rl.scopeLogs ?? [])
-						for (const r of sl.logRecords ?? [])
-							if (r.traceId === traceId)
-								logs.push({
-									at: new Date(nanos(r.timeUnixNano || r.observedTimeUnixNano)).toISOString(),
-									severity: r.severityText,
-									body: anyValue(r.body),
-									spanId: r.spanId,
-								});
-			}
-		}
-	}
-	spans.sort((a, b) => String(a.start).localeCompare(String(b.start)));
-	return { traceId, spans, logs };
+/** The spans of one trace and the log records written in it, without their attributes. */
+const traceOf = async (traceId: string, at: number) => {
+	const id = traceId.replace(/[^0-9a-f]/gi, "");
+	const [spans, logs] = await Promise.all([
+		search("traces", `SELECT * FROM default WHERE trace_id = '${id}' ORDER BY start_time`, at),
+		search("logs", `SELECT * FROM default WHERE trace_id = '${id}' ORDER BY _timestamp`, at),
+	]);
+	return {
+		traceId: id,
+		spans: spans.map((s) => ({
+			name: s.operation_name,
+			spanId: s.span_id,
+			parentSpanId: s.reference_parent_span_id,
+			start: new Date(Number(s.start_time) / 1e6).toISOString(),
+			durationMs: Number(s.duration) / 1000,
+			status: s.span_status === "ERROR" ? `ERROR ${s.status_message ?? ""}`.trim() : undefined,
+		})),
+		logs: logs.map((l) => ({
+			at: new Date(Number(l._timestamp) / 1000).toISOString(),
+			severity: l.severity,
+			body: l.body,
+			spanId: l.span_id,
+		})),
+	};
 };
 
 const occurrencesOf = (fp: string, limit: number) =>
@@ -357,7 +341,12 @@ const describe = (row: ErrorRow) => ({
 /** The report a new or returning group sends: the group, its latest occurrence, and that occurrence's trace, trimmed. */
 const reportOf = async (row: ErrorRow) => {
 	const [latest] = occurrencesOf(row.fingerprint, 1);
-	const trace = latest?.traceId ? await traceOf(latest.traceId) : undefined;
+	const trace = latest?.traceId
+		? await traceOf(latest.traceId, Date.parse(latest.at)).catch((e: unknown) => {
+				console.error(`reading trace ${latest.traceId} failed:`, e);
+				return undefined;
+			})
+		: undefined;
 	return {
 		id: `otel-error-${row.fingerprint}-${row.reports + 1}`,
 		...describe(row),
@@ -444,7 +433,6 @@ const routes = async (req: IncomingMessage, res: ServerResponse) => {
 			return json(res, 200, describe(getError.get(row.fingerprint) as ErrorRow));
 		}
 	}
-	if (req.method === "GET" && parts[0] === "traces" && parts[1]) return json(res, 200, await traceOf(parts[1], 40));
 	return json(res, 404, { error: "not found" });
 };
 

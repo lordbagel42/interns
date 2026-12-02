@@ -13,7 +13,7 @@
 ## Telemetry
 
 - `src/telemetry.ts` starts OpenTelemetry for the front desk: traces, metrics and logs over OTLP/HTTP. It sends to `OTEL_EXPORTER_OTLP_ENDPOINT` with `OTEL_EXPORTER_OTLP_HEADERS`, or to Axiom when `AXIOM_TOKEN` is set (`AXIOM_DATASET`, `AXIOM_METRICS_DATASET`, `AXIOM_LOGS_DATASET`). With neither it does nothing.
-- Upstream's front desk sends to the collector in `collector/`, an Amp Box deployment; `collector/AGENTS.md` says where its data is and how its error desk reports new errors to the Amp thread that fixes them.
+- Upstream's front desk sends to the collector in `collector/`, an Amp Box deployment, which keeps everything in OpenObserve (`observe/`). To look at traces, logs, metrics or error groups, use `q` from `observe/AGENTS.md`; it replaces Axiom. `collector/AGENTS.md` says how the error desk reports new errors to the Amp thread that fixes them.
 - The automatic instrumentation makes spans for HTTP, fetch, DNS and the other Node modules, and metrics for the event loop, the heap and the machine. Every Effect log also leaves as a log record in the span it was written in, so `Effect.logError` with its cause is how an error reaches the collector. The code makes spans for Slack calls, model calls, Claude calls, every intern tool call and every `Effect.fn`.
 - Use `Effect.fn("Name")`, `withSpan` or `traced` for new work, and `count` or `observe` for new numbers. Do not add a SIGTERM handler: `main.ts` stops the SDK as the last finalizer, after the drain.
 

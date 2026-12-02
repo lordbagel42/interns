@@ -1,6 +1,6 @@
 # The OpenTelemetry Collector for the front desk. It takes OTLP over HTTP on the deployment's port, with the bearer
-# token in OTEL_TOKEN, keeps every trace, metric and log record in rotated JSON-lines files under the data directory, and
-# passes the errors (failed spans and ERROR or worse log records) to errors.ts, which groups them and reports new ones.
+# token in OTEL_TOKEN, sends every trace, metric and log record to OpenObserve (the observe deployment on the same Box),
+# and passes the errors (failed spans and ERROR or worse log records) to errors.ts, which groups them and reports new ones.
 extensions:
   bearertokenauth:
     token: ${env:OTEL_TOKEN}
@@ -29,19 +29,11 @@ processors:
         - severity_number < SEVERITY_NUMBER_ERROR
 
 exporters:
-  file/traces:
-    path: ${env:AMP_DEPLOYMENT_DATA_DIRECTORY}/otel/traces.jsonl
-    rotation: &rotation
-      max_megabytes: 100
-      max_days: 14
-      max_backups: 20
-  file/metrics:
-    path: ${env:AMP_DEPLOYMENT_DATA_DIRECTORY}/otel/metrics.jsonl
-    rotation: *rotation
-  file/logs:
-    path: ${env:AMP_DEPLOYMENT_DATA_DIRECTORY}/otel/logs.jsonl
-    rotation: *rotation
-  otlphttp/errors:
+  otlp_http/openobserve:
+    endpoint: http://127.0.0.1:${env:OPENOBSERVE_PORT}/api/default
+    headers:
+      Authorization: Basic ${env:OPENOBSERVE_AUTH}
+  otlp_http/errors:
     endpoint: http://127.0.0.1:${env:ERRORS_PORT}
     encoding: json
     compression: none
@@ -55,20 +47,20 @@ service:
     traces:
       receivers: [otlp]
       processors: [memory_limiter, batch]
-      exporters: [file/traces]
+      exporters: [otlp_http/openobserve]
     metrics:
       receivers: [otlp]
       processors: [memory_limiter, batch]
-      exporters: [file/metrics]
+      exporters: [otlp_http/openobserve]
     logs:
       receivers: [otlp]
       processors: [memory_limiter, batch]
-      exporters: [file/logs]
+      exporters: [otlp_http/openobserve]
     traces/errors:
       receivers: [otlp]
       processors: [memory_limiter, filter/errors, batch]
-      exporters: [otlphttp/errors]
+      exporters: [otlp_http/errors]
     logs/errors:
       receivers: [otlp]
       processors: [memory_limiter, filter/errors, batch]
-      exporters: [otlphttp/errors]
+      exporters: [otlp_http/errors]
