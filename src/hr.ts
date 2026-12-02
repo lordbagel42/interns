@@ -425,8 +425,13 @@ export class Hr extends Context.Service<
 					const runStart = next === undefined ? start : Date.now();
 					const saidBefore = relayedText.size;
 					outcome = yield* run(next);
-					while (!stopped.has(intern.number) && !laidOff.has(intern.number) && (yield* steeredAfterHandIn(runStart)))
+					// Each turn is waited out once: only a message newer than the last wait starts another, or a turn that
+					// already ended (a teammate's "[Team]" note answered before a restart) would spin here forever.
+					let since = runStart;
+					while (!stopped.has(intern.number) && !laidOff.has(intern.number) && (yield* steeredAfterHandIn(since))) {
+						since = Date.now();
 						outcome = yield* clocked(office.work(intern.conversationId, undefined, desk));
+					}
 					yield* Fiber.interrupt(live);
 					// A hand-in made before a restart reached a desk that no longer exists; read it back from the transcript.
 					if (!(yield* Ref.get(handedIn))) {
