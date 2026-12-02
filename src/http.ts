@@ -14,6 +14,8 @@ import { toolTitle } from "./timeline.ts";
 const decodeEnvelope = Schema.decodeUnknownEffect(Schema.fromJsonString(Envelope));
 const decodeMessage = Schema.decodeUnknownEffect(MessageEvent);
 
+/** Event IDs handled lately, oldest first: Slack sends an event again when the first answer was slow. */
+const seenEvents = new Set<string>();
 /**
  * Slack Events API. Slack wants a 200 within 3 seconds, so HR's work is forked and this answers at once. The signing
  * secret of Intern HR is not available to us, so HR confirms each message with Slack before acting on it.
@@ -28,6 +30,9 @@ const slackEvents = HttpRouter.add(
 		const envelope = yield* decodeEnvelope(yield* request.text);
 		if (envelope.type === "url_verification") return HttpServerResponse.text(envelope.challenge);
 		if (envelope.api_app_id !== slackAppId) return HttpServerResponse.empty({ status: 403 });
+		if (seenEvents.has(envelope.event_id)) return HttpServerResponse.empty();
+		seenEvents.add(envelope.event_id);
+		for (const old of seenEvents) if (seenEvents.size > 1000) seenEvents.delete(old);
 		const message = yield* Effect.option(decodeMessage(envelope.event));
 		if (message._tag === "Some") yield* hr.handle(message.value);
 		return HttpServerResponse.empty();
