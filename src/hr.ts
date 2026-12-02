@@ -317,7 +317,7 @@ export class Hr extends Context.Service<
 					slack: (method, args) =>
 						Effect.runPromise(
 							slack
-								.api(method, args, p, intern.channel, intern.threadTs)
+								.api(method, args, p, intern.channel, intern.threadTs, intern.requester)
 								.pipe(Effect.mapError((e) => new Error(e.message))),
 						),
 					searchSlack: (args) =>
