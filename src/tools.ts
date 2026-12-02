@@ -502,7 +502,8 @@ Recipes:
 - Edit a canvas: canvases.edit {"canvas_id":"F…","changes":[{"operation":"insert_at_end","document_content":{"type":"markdown","markdown":"…"}}]}. Operations: insert_at_start, insert_at_end, insert_after, insert_before, replace, delete (the last four take a section_id from canvases.sections.lookup {"canvas_id":"F…","criteria":{"contains_text":"…"}}). Access: canvases.access.set.
 - Read a canvas or any file: files.info {"file":"F…"}, then slack_file with its url_private_download.
 - Pin: pins.add {"channel":"C…","timestamp":"<ts>"}. React: reactions.add {"channel":"C…","timestamp":"<ts>","name":"<emoji>"}.
-If Slack says missing_scope, the bot lacks that permission: tell the thread which scope (the "needed" field) and use report_issue.`,
+If Slack says missing_scope, the bot lacks that permission: tell the thread which scope (the "needed" field) and use report_issue.
+Only the person who runs Intern HR (the keeper) can change ping groups, which Slack calls user groups: adding or removing people, or renaming one. HR refuses those calls from everyone else, so do not try to make one for someone who asks.`,
 		parameters: obj({
 			method: str({ description: "The method name, e.g. conversations.replies or canvases.edit." }),
 			args: opt(str({ description: 'The arguments as a JSON object, e.g. {"channel":"C123","limit":20}.' })),

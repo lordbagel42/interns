@@ -316,7 +316,7 @@ export class Hr extends Context.Service<
 					handIn: (work) => Effect.runSync(Ref.set(handedIn, work)),
 					slack: (method, args) =>
 						Effect.runPromise(
-							slack.api(method, args, p, intern.channel, intern.threadTs).pipe(
+							slack.api(method, args, p, intern.channel, intern.threadTs, intern.requester).pipe(
 								Effect.tap(rememberPost(intern, method)),
 								Effect.mapError((e) => new Error(e.message)),
 							),
