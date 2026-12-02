@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { MessageRef, MessageStore } from "@openuidev/channels";
 import { createSlackUI, library } from "@openuidev/channels/slack";
 import { createParser } from "@openuidev/lang-core";
@@ -5,7 +6,7 @@ import type { KnownBlock } from "@slack/web-api";
 import { Context, Effect, Layer, Option, Redacted, Schedule, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { AppConfig } from "./config.ts";
-import { dmUser, GuardedWebClient, offLimits, threadPeople } from "./off-limits.ts";
+import { askDm, dmUser, GuardedWebClient, mayDm, offLimits, openDmAsk } from "./off-limits.ts";
 import { badge, type Persona, portrait } from "./persona.ts";
 import { count, traced } from "./telemetry.ts";
 
@@ -686,19 +687,70 @@ export class Slack extends Context.Service<
 								`${method} changes a ping group, and only ${keeper} can change ping groups. Ask ${keeper} to make this change.`,
 							);
 						/**
-						 * Whether a post may go to the person `target`: the whitelist is the people in the intern's own
-						 * thread, the person who started it and everyone who sent a message in it.
+						 * Posts the request to add a person to the thread's direct messages: a button with a popup that the
+						 * thread's creator must approve. A request already open for that person is not asked twice.
 						 */
-						const threadPerson = (target: string) =>
-							Effect.promise(async () => {
-								const user = await dmUser(web, target);
-								return user !== undefined && (await threadPeople(web, home, homeThread)).includes(user);
+						const askForDm = (user: string) =>
+							Effect.gen(function* () {
+								const open = openDmAsk(home, homeThread, user);
+								if (open) return open.ts;
+								const nonce = randomUUID();
+								const ts = yield* call("chat.postMessage", () =>
+									web.chat.postMessage({
+										channel: home,
+										thread_ts: homeThread,
+										text: `<@${hirer}>, the intern wants to send <@${user}> a direct message. Approve it to add them to this thread's whitelist.`,
+										blocks: [
+											{
+												type: "section",
+												text: {
+													type: "mrkdwn",
+													text: `*Direct message request*\nThe intern wants to send <@${user}> a direct message.`,
+												},
+											},
+											{
+												type: "actions",
+												elements: [
+													{
+														type: "button",
+														action_id: "allow_dm",
+														text: { type: "plain_text", text: "Allow" },
+														value: nonce,
+														confirm: {
+															title: { type: "plain_text", text: "Allow this person?" },
+															text: {
+																type: "mrkdwn",
+																text: `<@${user}> joins this thread's whitelist for direct messages.`,
+															},
+															confirm: { type: "plain_text", text: "Allow" },
+															deny: { type: "plain_text", text: "Do not allow" },
+														},
+													},
+												],
+											},
+										],
+									}),
+								).pipe(
+									Effect.map((r) => r.ts ?? ""),
+									Effect.orElseSucceed(() => ""),
+								);
+								askDm(nonce, { channel: home, thread: homeThread, target: user, requester: hirer, ts });
+								return ts;
 							});
 						for (const key of CHANNEL_ARGS) {
 							const id = args[key];
 							if (id === undefined) continue;
 							if (typeof id === "string" && (yield* conversationAllowed(id, home))) continue;
-							if (POSTS.has(method) && typeof id === "string" && (yield* threadPerson(id))) continue;
+							if (POSTS.has(method) && typeof id === "string") {
+								const user = yield* Effect.promise(() => dmUser(web, id));
+								if (user !== undefined) {
+									if (yield* Effect.promise(() => mayDm(web, home, homeThread, id))) continue;
+									yield* askForDm(user);
+									return yield* refuse(
+										`${user} did not send a message in your thread. HR asked <@${hirer}> to approve a direct message to them. Try again after the approval.`,
+									);
+								}
+							}
 							return yield* refuse(
 								`Interns may use public channels and their own thread's conversation only. ${String(id)} is private, a DM to someone outside the thread, or unknown.`,
 							);

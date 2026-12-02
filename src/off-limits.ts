@@ -81,6 +81,70 @@ export const threadPeople = async (web: WebClient, channel: string, thread: stri
 	}
 };
 
+/** People a person in the thread let in by hand, kept for the life of the process. */
+const approved = new Map<string, Set<string>>();
+
+/** The people the thread's creator let in by hand, by channel and thread timestamp. */
+export const approvedDms = (channel: string, thread: string): ReadonlyArray<string> => [
+	...(approved.get(`${channel}:${thread}`) ?? []),
+];
+
+/** Adds a person to a thread's whitelist, after its creator approved the popup in Slack. */
+export const allowDm = (channel: string, thread: string, user: string) => {
+	const key = `${channel}:${thread}`;
+	const users = approved.get(key) ?? new Set<string>();
+	users.add(user);
+	approved.set(key, users);
+};
+
+/** An open request to add a person to a thread's whitelist, with the one-time code in its button. */
+export type DmAsk = {
+	readonly channel: string;
+	readonly thread: string;
+	readonly target: string;
+	readonly requester: string;
+	readonly ts: string;
+};
+
+/** Open requests by their one-time code, and by what they ask for, so a retry does not ask again. */
+const asks = new Map<string, DmAsk>();
+const askKeys = new Map<string, string>();
+
+/** The open request for this thread and person, if the intern already asked for it. */
+export const openDmAsk = (channel: string, thread: string, target: string): DmAsk | undefined => {
+	const nonce = askKeys.get(`${channel}:${thread}:${target}`);
+	return nonce === undefined ? undefined : asks.get(nonce);
+};
+
+/** Remembers an open request and returns its one-time code. */
+export const askDm = (nonce: string, ask: DmAsk) => {
+	asks.set(nonce, ask);
+	askKeys.set(`${ask.channel}:${ask.thread}:${ask.target}`, nonce);
+	return nonce;
+};
+
+/** The open request with this one-time code, without taking it out. */
+export const getDmAsk = (nonce: string): DmAsk | undefined => asks.get(nonce);
+
+/** Takes an open request out, so a click works once. */
+export const takeDmAsk = (nonce: string): DmAsk | undefined => {
+	const ask = asks.get(nonce);
+	if (!ask) return undefined;
+	asks.delete(nonce);
+	askKeys.delete(`${ask.channel}:${ask.thread}:${ask.target}`);
+	return ask;
+};
+
+/**
+ * Whether a direct message to `target` may go out: the whitelist is the people in the thread, the person who
+ * started it and everyone who sent a message in it, plus the people its creator let in by hand.
+ */
+export const mayDm = async (web: WebClient, channel: string, thread: string, target: string): Promise<boolean> => {
+	const user = await dmUser(web, target);
+	if (user === undefined) return false;
+	return (await threadPeople(web, channel, thread)).includes(user) || approvedDms(channel, thread).includes(user);
+};
+
 /**
  * A WebClient that refuses to touch an off-limits channel: post, react, pin, upload, read, anything. Every method,
  * filesUploadV2 included, goes through apiCall; the client binds them to it when it is built, so this is a subclass.

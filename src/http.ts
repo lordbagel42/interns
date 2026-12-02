@@ -6,6 +6,7 @@ import { Interns } from "./db.ts";
 import { Hr } from "./hr.ts";
 import { Mailroom } from "./mailroom.ts";
 import { mcp } from "./mcp.ts";
+import { allowDm, getDmAsk, takeDmAsk } from "./off-limits.ts";
 import { Office } from "./office.ts";
 import { portrait } from "./persona.ts";
 import { Envelope, MessageEvent, Slack } from "./slack.ts";
@@ -58,7 +59,7 @@ const slackInteractivity = HttpRouter.add(
 	"/slack/interactivity",
 	Effect.gen(function* () {
 		const request = yield* HttpServerRequest.HttpServerRequest;
-		const { slackAppId } = yield* AppConfig;
+		const { slackAppId, maintainer } = yield* AppConfig;
 		const hr = yield* Hr;
 		const slack = yield* Slack;
 		const payload: unknown = JSON.parse(new URLSearchParams(yield* request.text).get("payload") ?? "");
@@ -66,6 +67,8 @@ const slackInteractivity = HttpRouter.add(
 		if (interaction.api_app_id !== slackAppId) return HttpServerResponse.empty({ status: 403 });
 		const letGo = interaction.actions?.find((a) => a.action_id === "let_go");
 		const [nonce, number] = (letGo?.value ?? "").split(":");
+		const allow = interaction.actions?.find((a) => a.action_id === "allow_dm");
+		const ask = allow?.value ? getDmAsk(allow.value) : undefined;
 		if (letGo && nonce && number)
 			yield* hr.letGo({
 				nonce,
@@ -73,7 +76,34 @@ const slackInteractivity = HttpRouter.add(
 				userId: interaction.user.id,
 				responseUrl: interaction.response_url,
 			});
-		else yield* slack.interact(payload).pipe(Effect.forkDetach());
+		// Only the thread's creator, or the maintainer, may let a person into its direct messages. Clicks carry no
+		// signature, so a refusal goes to the response URL, and only when it is Slack's own.
+		else if (allow && ask) {
+			const allowed = interaction.user.id === ask.requester || interaction.user.id === maintainer;
+			if (allowed && takeDmAsk(allow.value ?? "")) {
+				allowDm(ask.channel, ask.thread, ask.target);
+				yield* slack.update(
+					ask.channel,
+					ask.ts,
+					`<@${ask.target}> joins the whitelist for this thread's direct messages. <@${interaction.user.id}> approved.`,
+				);
+			} else if (!allowed) {
+				yield* Effect.logInfo(`allow ${ask.target} for ${ask.thread} refused: only its creator may approve`);
+				const url = interaction.response_url ?? "";
+				if (url.startsWith("https://hooks.slack.com/"))
+					yield* Effect.tryPromise(() =>
+						fetch(url, {
+							method: "POST",
+							headers: { "content-type": "application/json" },
+							body: JSON.stringify({
+								response_type: "ephemeral",
+								replace_original: false,
+								text: `Only <@${ask.requester}>, who started this thread, can approve a direct message.`,
+							}),
+						}),
+					).pipe(Effect.ignore);
+			}
+		} else yield* slack.interact(payload).pipe(Effect.forkDetach());
 		return HttpServerResponse.empty();
 	}).pipe(
 		Effect.catchCause((cause) =>
