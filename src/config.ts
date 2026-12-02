@@ -47,7 +47,7 @@ export const makeAccess = (dataDir: string, maintainer: string) => {
 		return list.length === 0 || user === maintainer || list.includes(user);
 	};
 	return {
-		/** On the whitelist: may hire, fire their own intern early and let an intern go for a desk. */
+		/** On the whitelist: may hire and let an intern go for a desk. */
 		whitelisted,
 		canHire: (user: string) => whitelisted(user) || setting("GUEST_HIRING")?.trim().toLowerCase() === "true",
 		autoJoins: (user: string) =>

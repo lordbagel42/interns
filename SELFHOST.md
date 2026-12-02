@@ -195,8 +195,8 @@ Tell the person these six things:
 
 All are optional. Add the line to `.env` and run `fly secrets import --app APP < .env` again, which restarts the front desk with it. Do not pass a token on the command line.
 
-- `HIRE_USERS`: Slack member IDs, separated by commas, who may hire. Empty means everyone in the workspace may. The maintainer always may. People on it may also fire their own intern early and let an intern go for a desk.
-- `GUEST_HIRING`: `true` lets people off `HIRE_USERS` hire and use interns too, but not fire one early or let one go to free a desk. Default off.
+- `HIRE_USERS`: Slack member IDs, separated by commas, who may hire. Empty means everyone in the workspace may. The maintainer always may. People on it may also let an intern go for a desk. Whoever hired an intern may always fire it.
+- `GUEST_HIRING`: `true` lets people off `HIRE_USERS` hire and use interns too, but not let one go to free a desk. Default off.
 - `AUTO_JOIN_USERS`: member IDs whose "intern" message in a public channel HR is not in makes HR join and hire. Unset means the maintainer; empty means nobody.
 - `INTERN_BROADCASTS`: `false` stops interns' `@channel`, `@here` and `@everyone` from pinging anyone; the mention then posts as plain text. On by default. HR's back office can change it without a restart.
 - `DM_BLACKLIST`: member IDs, separated by commas, who nobody, intern or HR, may send a direct message to. The members of the `staff` user group are always on it. Empty means only the staff group is blocked. Posts to them are refused, by user ID or by DM channel, and interns get the reason in the thread. HR's back office changes it without a restart ("HR, add U123 to the DM blacklist").

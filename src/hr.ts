@@ -653,8 +653,7 @@ export class Hr extends Context.Service<
 						const boss = crew.find((i) => crew.some((m) => m.team === i.number && m.number !== i.number));
 						const targets = named.length > 0 ? named : boss ? [boss] : crew;
 						if (to === "fire") {
-							const handedIn = targets.every((i) => lingering.has(i.number));
-							const refusal = fireRefusal(user, who, lead.requester, names, maintainer, access.whitelisted, handedIn);
+							const refusal = fireRefusal(user, who, lead.requester, names, maintainer);
 							if (refusal) {
 								yield* slack.post(event.channel, threadTs, refusal).pipe(Effect.ignore);
 								return yield* decide(`fire refused: ${refusal}`);

@@ -7,26 +7,9 @@ import { Slack } from "./slack.ts";
 import { isTeammate } from "./team.ts";
 import { count } from "./telemetry.ts";
 
-/**
- * Why `user` (named `who`) may not fire interns early, or undefined when they may: only whoever hired them or the
- * maintainer may. Guests off the hire whitelist may only once the interns have handed in, as a lead lingering for its team.
- */
-export const fireRefusal = (
-	user: string,
-	who: string,
-	requester: string,
-	names: string,
-	maintainer: string,
-	whitelisted: (user: string) => boolean,
-	handedIn = false,
-) =>
-	user === maintainer
-		? undefined
-		: !whitelisted(user) && !handedIn
-			? `Only people on the hire list can fire an intern early. ${names} will leave once the work is handed in.`
-			: who !== requester
-				? `Only ${requester}, who hired ${names}, can fire them.`
-				: undefined;
+/** Why `user` (named `who`) may not fire interns early, or undefined when they may: only whoever hired them or the maintainer. */
+export const fireRefusal = (user: string, who: string, requester: string, names: string, maintainer: string) =>
+	user === maintainer || who === requester ? undefined : `Only ${requester}, who hired ${names}, can fire them.`;
 
 /** The end of a shift: the result, the pink slip and last words in the thread, and the desk put to sleep. */
 export const makeFiring = (hr: {
