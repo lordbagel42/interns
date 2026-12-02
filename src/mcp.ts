@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import { inspect } from "node:util";
 import { SpritesClient } from "@fly/sprites";
 import { Effect, Option, Redacted } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -80,7 +82,33 @@ const DATABASES = ["front-desk", "pi", "back-office"];
 const DESK = { type: "string", description: "The desk's name, such as intern-desk-3." };
 const TIMEOUT = { type: "number", description: "Seconds before the command is killed. Default 120, at most 900." };
 
+/** Every module of the app, by file name without .ts; main.ts is left out because importing it starts another app. */
+const appModules = async () => {
+	const files = (await readdir(import.meta.dirname)).filter((f) => f.endsWith(".ts") && f !== "main.ts");
+	return Object.fromEntries(
+		await Promise.all(files.map(async (f) => [f.slice(0, -3), await import(`./${f}`)] as const)),
+	) as Record<string, Record<string, unknown>>;
+};
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (
+	...args: string[]
+) => (...values: unknown[]) => Promise<unknown>;
+
 const tools = [
+	{
+		name: "run_code",
+		description: `Code mode: runs JavaScript inside the running front desk, as the body of an async function, with every function the app uses. Returns what it returns (inspected) and anything it passes to log().
+In scope:
+- hr: every function and piece of state HR's service runs on, in groups: hr.shifts (dismiss(intern, because) lets a working intern go through the real path: their shift ends and they are fired with an exit interview; shift, route(messageEvent), withSeat, letGo, waitlist, wake, recover), hr.hiring (hire, rehire, hireTeammate, ...), hr.onboarding, hr.firing (fire, exitInterview, report, bugreport), hr.teams (roster, board, teamwork, ...), hr.elsewhere, hr.desks (claimDesk, furnish, report, outOfOrder, backInService, ...), hr.services (interns, the database; office, slack, llm, memory, github, backOffice, ...) and hr.state (stints, laidOff, lingering, stopped, seats, ...).
+- services: every Effect service the app runs, such as Hr, Interns, Office, Slack, Llm, Memory, Github, BackOffice and AppConfig (settings).
+- modules: every module in src/ by file name, such as modules.config or modules.persona, with all its exports.
+- Effect: the effect library's Effect module. run(effect) runs an Effect with the app's services and resolves with its result.
+For example: const i = await run(hr.services.interns.byNumber(12)); await run(hr.shifts.dismiss(i.value, "by an admin")).`,
+		inputSchema: {
+			type: "object",
+			properties: { code: { type: "string", description: "The async function's body; use return for the result." } },
+			required: ["code"],
+		},
+	},
 	{
 		name: "run_on_front_desk",
 		description:
@@ -199,8 +227,30 @@ const sameToken = (header: string | undefined, token: Redacted.Redacted) => {
 const call = (name: unknown, args: Record<string, unknown>) =>
 	Effect.gen(function* () {
 		const { dataDir, spritesToken, slackToken, access } = yield* AppConfig;
-		const { desks } = yield* Hr;
+		const { desks, internals } = yield* Hr;
 		switch (name) {
+			case "run_code": {
+				const code = yield* need(args.code, "code");
+				const context = yield* Effect.context<never>();
+				const run = Effect.runPromiseWith(context);
+				const services = Object.fromEntries(
+					[...context.mapUnsafe].map(([key, service]) => [key.replace(/^.*\//, ""), service]),
+				);
+				const logs: string[] = [];
+				const log = (...values: unknown[]) =>
+					logs.push(values.map((v) => (typeof v === "string" ? v : inspect(v, { depth: 4 }))).join(" "));
+				const result = yield* attempt(async () =>
+					new AsyncFunction("hr", "services", "modules", "Effect", "run", "log", code)(
+						internals,
+						services,
+						await appModules(),
+						Effect,
+						run,
+						log,
+					),
+				);
+				return [...logs, inspect(result, { depth: 4 })].join("\n");
+			}
 			case "run_on_front_desk": {
 				const command = yield* need(args.command, "command");
 				const r = yield* run("bash", ["-c", command], seconds(args.timeout_seconds, 120));

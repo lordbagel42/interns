@@ -28,6 +28,7 @@ import { makeOnboarding } from "./onboarding.ts";
 import { badge } from "./persona.ts";
 import { lingerNotice, planBlocks, watchLink } from "./progress.ts";
 import { makeQuickReply } from "./quick-reply.ts";
+import { makeRecover } from "./recovery.ts";
 import { onShiftClock, SHIFT, SHIFT_MS } from "./shift-clock.ts";
 import { callsHR, ignoredByRfc, isStop, type MessageEvent, Slack } from "./slack.ts";
 import { type BoardView, isTeammate, makeTeams } from "./team.ts";
@@ -60,6 +61,8 @@ export class Hr extends Context.Service<
 		board(intern: Intern): Effect.Effect<BoardView>;
 		/** Lists desks and takes them out of order and back, for Amp's MCP tools. */
 		readonly desks: Pick<Effect.Success<typeof makeDesks>, "report" | "outOfOrder" | "backInService">;
+		/** Every function and piece of state HR runs on, by name, for the MCP server's run_code tool. */
+		readonly internals: Readonly<Record<string, unknown>>;
 	}
 >()("interns/Hr") {
 	static readonly layer = Layer.effect(
@@ -527,6 +530,15 @@ export class Hr extends Context.Service<
 
 			const { wake, wakeDue } = yield* makeLeaves({ claimDesk, withSeat, shift });
 
+			const recover = makeRecover({
+				interns,
+				furnish,
+				cutOffRehires,
+				route: (e) => route(e),
+				wakeDue,
+				shift,
+				withSeat,
+			});
 			const route: (event: MessageEvent) => Effect.Effect<void, unknown> = Effect.fn("Hr.route")(function* (
 				event: MessageEvent,
 			) {
@@ -870,41 +882,21 @@ export class Hr extends Context.Service<
 					);
 				},
 				letGo,
-				// Pi Durable resumes every interrupted run on its own; HR only has to sit back down next to each one.
-				recover: Effect.gen(function* () {
-					yield* furnish.pipe(
-						Effect.catchCause((cause) => Effect.logError("setting up desks failed", cause)),
-						Effect.forkDetach(),
-					);
-					const cutOff = yield* cutOffRehires;
-					// Hires a restart cut off before their intern was on record start over; old ones are dropped.
-					for (const { key, event, at } of yield* interns.pendingHires) {
-						yield* interns.dropPendingHire(key);
-						if (Date.now() - at > 15 * 60_000) continue;
-						yield* Effect.logInfo(`replaying a hire a restart cut off (${key})`);
-						yield* route(JSON.parse(event) as MessageEvent).pipe(
-							Effect.catchCause((cause) => Effect.logError("replaying a hire failed", cause)),
-							Effect.forkDetach(),
-						);
-					}
-					// Leaves wait on a timer, and a leave row is in the database, so a deploy wakes them on time.
-					yield* Effect.repeat(
-						wakeDue.pipe(Effect.catchCause((cause) => Effect.logError("waking interns on leave failed", cause))),
-						Schedule.spaced("20 seconds"),
-					).pipe(Effect.forkDetach);
-					for (const intern of (yield* interns.working).filter((i) => !cutOff.has(i.number))) {
-						yield* Effect.logInfo(`rejoining ${badge(personaOf(intern))} after a restart`);
-						// Teammates are hired without a seat, so they rejoin without one; waiting for a seat would leave the run Pi
-						// Durable already resumed with no desk, and its HR tools would answer "Nobody is listening".
-						yield* (isTeammate(intern) ? shift(intern, undefined) : withSeat(shift(intern, undefined))).pipe(
-							Effect.catchCause((cause) => Effect.logError("rejoining a shift failed", cause)),
-							Effect.forkDetach(),
-						);
-					}
-				}),
+				recover,
 				clockedIn: (number) => stints.get(number),
 				board,
 				desks,
+				internals: {
+					services: { slack, office, memory, github, interns, backOffice, llm, engineers, eyes, quickReply },
+					state: { seats, onShift, stints, laidOff, lingering, stopped, actionTokens, pendingHires },
+					shifts: { shift, route, dismiss, withSeat, onboarded, letGo, waitlist, wake, wakeDue, recover, watchUrl },
+					hiring: { hire, rehire, hireTeammate, teammateFor, findFormer, inAssignment, cutOffRehires },
+					onboarding: { nextNumber, cast, onboard, onboardingFailed },
+					firing: { fire, exitInterview, report, bugreport },
+					teams: { board, teamwork, roster, matesOf, consult },
+					elsewhere: { elsewhere, remember, rememberPost, unsend, postElsewhere },
+					desks,
+				},
 			});
 		}),
 	);
