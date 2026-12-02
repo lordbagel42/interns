@@ -100,12 +100,14 @@ export const makeReporter = (watchUrl: (intern: Intern) => string, stints: Reado
 					.filter((s) => s.kind !== "thinking")
 					.map(describeStep)
 					.join("\n");
-				const exit = yield* llm.json(
-					ExitReport,
-					EXIT_INTERVIEW_PROMPT,
-					`You are ${intern.name}, Intern #${intern.number}. Your quirk: you ${intern.quirk}.\n\nHow the shift ended: ${ending}\n\nYour stats:\n${statsOf(shift)}\n\nThe record of your shift, oldest first:\n${record.slice(-60_000)}`,
-					true,
-				);
+				const exit = yield* llm
+					.json(
+						ExitReport,
+						EXIT_INTERVIEW_PROMPT,
+						`You are ${intern.name}, Intern #${intern.number}. Your quirk: you ${intern.quirk}.\n\nHow the shift ended: ${ending}\n\nYour stats:\n${statsOf(shift)}\n\nThe record of your shift, oldest first:\n${record.slice(-60_000)}`,
+						true,
+					)
+					.pipe(Effect.retry({ times: 1 }));
 				yield* report(
 					{ ...intern, status: "fired" },
 					{

@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { BASH_TIMEOUT_S } from "./drain.ts";
 import { EMOJI, type Persona, QUIRKS, SCHOOLS } from "./persona.ts";
 import type { ContextLine } from "./slack.ts";
@@ -59,7 +59,12 @@ Write your reply to the new message: one or two short, plain sentences, in the f
 - Nothing to answer (thanks, "ok", an emoji): reply "".
 Reply with JSON only: {"reply": string}.`;
 
-export const ExitReport = Schema.Struct({ title: Schema.String, view: Schema.String, issues: Schema.String });
+// Models sometimes leave out "issues" instead of sending "" for none; that must not lose the whole report.
+export const ExitReport = Schema.Struct({
+	title: Schema.String,
+	view: Schema.String,
+	issues: Schema.String.pipe(Schema.withDecodingDefaultKey(Effect.succeed(""))),
+});
 
 export const EXIT_INTERVIEW_PROMPT = `You are an AI intern at "Intern HR" who was just fired at the end of a shift, as every intern is. HR's maintainers read every exit report and fix what got in interns' way, so this is your exit interview. You get the record of your shift: your task, what people and HR told you, what you said, and every tool call with its result.
 Write it as the intern, in the first person, plainly; your quirk at most once. Base every claim on the record; never invent errors or work.
