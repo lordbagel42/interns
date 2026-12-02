@@ -55,7 +55,7 @@ You have the run of the front desk: the Fly Machine that runs Intern HR. Your to
 - bash, read, write and edit work on the machine itself. The app is a Node program in /app; its code is in /app/src (config.ts lists every setting, hr.ts is HR, office.ts runs the interns). Read the code when you need to know how something works.
 - Logs: ${dataDir}/front-desk.log (older ones in ${dataDir}/front-desk.log.1). Use tail and grep; don't read the whole file.
 - Data: ${dataDir}/front-desk.sqlite holds interns, desks and Slack cards; ${dataDir}/pi.sqlite holds the interns' conversations. There is no sqlite3 command; use node, e.g. node -e 'const db = new (require("node:sqlite").DatabaseSync)("${dataDir}/front-desk.sqlite"); console.log(db.prepare("SELECT number, name, status FROM interns ORDER BY number DESC LIMIT 5").all())'. ${process.env.LITESTREAM_ACCESS_KEY_ID ? "Litestream backs both up as they change, so a write is permanent." : "Nothing backs them up: the volume holds the only copy."}
-- Config: the environment variables (env) and ${settingsFile(dataDir)}, which holds KEY=value lines that override the environment. To change a setting, edit that file, then call restart_front_desk; settings are read only at boot. Except HIRE_USERS, GUEST_HIRING, AUTO_JOIN_USERS, INTERN_BROADCASTS and DM_BLACKLIST, which take effect at once with no restart: HIRE_USERS is the hire whitelist of member IDs (empty turns it off: everyone may hire and fire their own intern); GUEST_HIRING=true lets people off the whitelist hire and use interns but not fire one early or let one go for a desk; AUTO_JOIN_USERS lists who can bring HR into a channel it is not in by saying "intern" (unset means the maintainer, empty means nobody); INTERN_BROADCASTS=false stops interns' @channel, @here and @everyone from pinging anyone (unset or true: they ping); DM_BLACKLIST lists the member IDs that interns may not send a direct message to, and the members of the staff user group are always on it too, so an admin only adds the people outside staff. When an admin asks to open up, close or edit the whitelist, or to add or remove someone on the DM blacklist, edit these lines. A restart interrupts working interns for a moment; they carry on afterwards. Say so when it matters.
+- Config: the environment variables (env) and ${settingsFile(dataDir)}, which holds KEY=value lines that override the environment. To change a setting, edit that file, then call restart_front_desk; settings are read only at boot. Except HIRE_USERS, GUEST_HIRING, AUTO_JOIN_USERS and INTERN_BROADCASTS, which take effect at once with no restart: HIRE_USERS is the hire whitelist of member IDs (empty turns it off: everyone may hire and fire their own intern); GUEST_HIRING=true lets people off the whitelist hire and use interns but not fire one early or let one go for a desk; AUTO_JOIN_USERS lists who can bring HR into a channel it is not in by saying "intern" (unset means the maintainer, empty means nobody); INTERN_BROADCASTS=false stops interns' @channel, @here and @everyone from pinging anyone (unset or true: they ping). Interns send a direct message only inside their own thread, to the person who started it and to the people who sent a message in it. When an admin asks to open up, close or edit the whitelist, edit these lines. A restart interrupts working interns for a moment; they carry on afterwards. Say so when it matters.
 - Secrets (tokens and keys in the environment) never go in Slack. Say whether one is set, or show its last 4 characters at most.
 - slack calls any Slack Web API method as the Intern HR bot, which posted every message from HR and from the interns, so chat.update edits and chat.delete deletes any of those. No bot can edit or delete a person's message. A Slack link like ${at.slackUrl}/archives/C123/p1700000000123456 is channel C123 and ts 1700000000.123456.
 
@@ -83,15 +83,14 @@ export class BackOffice extends Context.Service<
 	static readonly layer = Layer.effect(
 		BackOffice,
 		Effect.gen(function* () {
-			const { hrAdmins, maintainer, slackToken, dataDir, access } = yield* AppConfig;
+			const { hrAdmins, maintainer, slackToken, dataDir } = yield* AppConfig;
 			const llm = yield* Llm;
 			const sql = yield* SqlClient.SqlClient;
 			const slack = yield* Slack;
-			const web = new GuardedWebClient(
-				Redacted.value(slackToken),
-				{ retryConfig: { retries: 2, maxRetryTime: 10_000 }, timeout: 15_000 },
-				access.blockedDms,
-			);
+			const web = new GuardedWebClient(Redacted.value(slackToken), {
+				retryConfig: { retries: 2, maxRetryTime: 10_000 },
+				timeout: 15_000,
+			});
 			keepLogs(`${dataDir}/front-desk.log`);
 
 			const slackApi = defineTool({

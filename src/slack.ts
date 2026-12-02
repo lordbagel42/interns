@@ -5,7 +5,7 @@ import type { KnownBlock } from "@slack/web-api";
 import { Context, Effect, Layer, Option, Redacted, Schedule, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { AppConfig } from "./config.ts";
-import { GuardedWebClient, offLimits } from "./off-limits.ts";
+import { dmUser, GuardedWebClient, offLimits, threadPeople } from "./off-limits.ts";
 import { badge, type Persona, portrait } from "./persona.ts";
 import { count, traced } from "./telemetry.ts";
 
@@ -264,11 +264,8 @@ export class Slack extends Context.Service<
 				// Interns name methods; an absolute URL there would send the token to that URL.
 				allowAbsoluteUrls: false,
 			};
-			const web = new GuardedWebClient(Redacted.value(slackToken), clientOptions, access.blockedDms);
-			const userWeb = Option.map(
-				slackUserToken,
-				(token) => new GuardedWebClient(Redacted.value(token), clientOptions, access.blockedDms),
-			);
+			const web = new GuardedWebClient(Redacted.value(slackToken), clientOptions);
+			const userWeb = Option.map(slackUserToken, (token) => new GuardedWebClient(Redacted.value(token), clientOptions));
 			const call = <A>(method: string, f: () => Promise<A>) =>
 				traced(
 					`slack.${method}`,
@@ -688,12 +685,23 @@ export class Slack extends Context.Service<
 							return yield* refuse(
 								`${method} changes a ping group, and only ${keeper} can change ping groups. Ask ${keeper} to make this change.`,
 							);
+						/**
+						 * Whether a post may go to the person `target`: the whitelist is the people in the intern's own
+						 * thread, the person who started it and everyone who sent a message in it.
+						 */
+						const threadPerson = (target: string) =>
+							Effect.promise(async () => {
+								const user = await dmUser(web, target);
+								return user !== undefined && (await threadPeople(web, home, homeThread)).includes(user);
+							});
 						for (const key of CHANNEL_ARGS) {
 							const id = args[key];
-							if (id !== undefined && !(typeof id === "string" && (yield* conversationAllowed(id, home))))
-								return yield* refuse(
-									`Interns may use public channels and their own thread's conversation only. ${String(id)} is private, a DM, or unknown.`,
-								);
+							if (id === undefined) continue;
+							if (typeof id === "string" && (yield* conversationAllowed(id, home))) continue;
+							if (POSTS.has(method) && typeof id === "string" && (yield* threadPerson(id))) continue;
+							return yield* refuse(
+								`Interns may use public channels and their own thread's conversation only. ${String(id)} is private, a DM to someone outside the thread, or unknown.`,
+							);
 						}
 						for (const key of FILE_ARGS) {
 							const id = args[key];

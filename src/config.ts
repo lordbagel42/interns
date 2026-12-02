@@ -28,8 +28,7 @@ export const settingsFile = (dataDir: string) => `${dataDir}/settings.env`;
  * Who may do what, read from the settings file at every call so HR's back office changes it without a restart.
  * HIRE_USERS is the whitelist (empty: off, everyone is on it); GUEST_HIRING=true lets people off it hire too, but not fire
  * an intern early or let one go for a desk; AUTO_JOIN_USERS may get HR into a channel it is not in by saying "intern"
- * there (unset: the maintainer; empty: nobody); INTERN_BROADCASTS=false stops interns' @channel, @here and @everyone pings;
- * DM_BLACKLIST adds the member IDs nobody may send a direct message to; the members of the staff user group are always blocked.
+ * there (unset: the maintainer; empty: nobody); INTERN_BROADCASTS=false stops interns' @channel, @here and @everyone pings.
  */
 export const makeAccess = (dataDir: string, maintainer: string) => {
 	const setting = (name: string) => {
@@ -55,8 +54,6 @@ export const makeAccess = (dataDir: string, maintainer: string) => {
 			(setting("AUTO_JOIN_USERS") === undefined ? user === maintainer : ids("AUTO_JOIN_USERS").includes(user)),
 		/** Whether an intern's "<!channel>", "<!here>" or "<!everyone>" pings the channel. On unless set to false. */
 		broadcasts: () => setting("INTERN_BROADCASTS")?.trim().toLowerCase() !== "false",
-		/** The member IDs nobody may send a direct message to, read at every post so a change needs no restart. */
-		blockedDms: () => ids("DM_BLACKLIST"),
 	};
 };
 
