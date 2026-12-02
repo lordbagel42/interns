@@ -117,9 +117,11 @@ export class Llm extends Context.Service<
 									// Nexus may route to a reasoning model, whose thinking counts against this limit too.
 									max_tokens: long ? 16_384 : 800,
 									response_format: { type: "json_object" },
+									// Prompts carry text clipped by UTF-16 length, which can split an emoji into a lone surrogate;
+									// Nexus answers a request with one 400 "Invalid request", so replace them.
 									messages: [
-										{ role: "system", content: system },
-										{ role: "user", content: user },
+										{ role: "system", content: system.toWellFormed() },
+										{ role: "user", content: user.toWellFormed() },
 									],
 								}),
 							});
