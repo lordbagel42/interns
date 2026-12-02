@@ -97,6 +97,8 @@ export class AppConfig extends Context.Service<
 		/** Always "auto": Nexus picks the model. */
 		readonly llmModel: string;
 		readonly maxInterns: number;
+		/** How old a desk's Sprite gets before HR rebuilds it from scratch while it's free; 0 never does. */
+		readonly maintenanceHours: number;
 		/** Amp webhook that interns' bug reports go to; reports are refused without it. */
 		readonly feedbackUrl: Option.Option<Redacted.Redacted>;
 		/** Amp webhook that fired interns' exit reports go to; no exit interviews without it. */
@@ -153,6 +155,8 @@ export const AppConfigLive = Layer.effect(
 			llmModel: yield* Config.String("LLM_MODEL").pipe(Config.withDefault("auto")),
 			// Matches the Sprites Free plan's 3 Sprites, so working interns alone never fill every desk.
 			maxInterns: yield* Config.Int("MAX_INTERNS").pipe(Config.withDefault(3)),
+			// Sprites wedge after enough checkpoint restores, so each free desk is rebuilt from scratch this often; 0 turns it off.
+			maintenanceHours: yield* Config.Number("DESK_MAINTENANCE_HOURS").pipe(Config.withDefault(6)),
 			feedbackUrl: yield* Config.option(Config.Redacted("INTERN_FEEDBACK_URL")),
 			exitReportUrl: yield* Config.option(Config.Redacted("INTERN_EXIT_REPORT_URL")),
 			githubApiBase: yield* Config.String("GITHUB_API_BASE").pipe(Config.withDefault("https://api.github.com")),

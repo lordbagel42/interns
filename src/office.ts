@@ -250,6 +250,8 @@ export class Office extends Context.Service<
 		refreshDesk(sprite: string, golden: string): Effect.Effect<string, OfficeError>;
 		/** Rolls a desk back to its golden checkpoint, wiping the last occupant's files, and waits until it's usable. */
 		resetDesk(sprite: string, golden: string): Effect.Effect<void, OfficeError>;
+		/** When a Sprite was created, in milliseconds since the epoch. */
+		createdAt(sprite: string): Effect.Effect<number, OfficeError>;
 		/** Deletes a Sprite for good. */
 		destroy(sprite: string): Effect.Effect<void, OfficeError>;
 		/** Starts a new intern's conversation, working at `sprite`. Returns the conversation ID. */
@@ -543,6 +545,7 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) {
 							),
 						),
 					),
+				createdAt: (name) => op("createdAt", async () => (await client.getSprite(name)).createdAt?.getTime() ?? 0),
 				destroy: (name) =>
 					op("destroy", async () => {
 						sprites.release(name);

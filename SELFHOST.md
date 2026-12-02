@@ -91,6 +91,8 @@ The person creates a token at https://sprites.dev/account and adds it to `.env` 
 
 By default the front desk keeps 3 desks. To change that, add `MAX_INTERNS=` with a number the person's Sprites plan allows.
 
+Every 6 hours or so, each free desk goes out of order for maintenance: HR deletes its Sprite, makes a new one and runs `provision.sh` on it, one desk at a time, never the last one in service. A rebuild that fails leaves the desk out of order with the error in its note. To change how often, add `DESK_MAINTENANCE_HOURS=`; `0` turns it off.
+
 The front desk owns every Sprite named `intern-desk-1` up to `intern-desk-N` on that Sprites account and resets them at its first boot. If the account already has Sprites with those names from something else, stop and tell the person.
 
 ## 5. Connect GitHub for the interns

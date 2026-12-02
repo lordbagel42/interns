@@ -7,7 +7,7 @@ import { Slack } from "./slack.ts";
 
 /** The desks (Sprites) interns work at: HR claims one for each hire, and furnishes missing ones at boot. */
 export const makeDesks = Effect.gen(function* () {
-	const { maxInterns } = yield* AppConfig;
+	const { maxInterns, maintenanceHours } = yield* AppConfig;
 	const interns = yield* Interns;
 	const office = yield* Office;
 	const slack = yield* Slack;
@@ -299,5 +299,54 @@ export const makeDesks = Effect.gen(function* () {
 			return `${name} is back in service. The next intern there gets it wiped back to its golden checkpoint first.`;
 		});
 
-	return { claimDesk, furnish, report, outOfOrder, backInService };
+	/**
+	 * Rebuilds the free desk whose Sprite is oldest, once it is older than DESK_MAINTENANCE_HOURS: takes it out of order,
+	 * deletes the Sprite and sets a new one up, then puts it back in service. Sprites wedge after enough checkpoint
+	 * restores (502s, stuck cold), and a fresh one doesn't. One desk per call and never while another desk is out of
+	 * order, so at least one stays in service. A failed rebuild leaves the desk out of order with the error in its note.
+	 */
+	const MAINTENANCE = "maintenance: HR is rebuilding this desk's Sprite from scratch";
+	const maintain = Effect.gen(function* () {
+		if (maintenanceHours <= 0) return;
+		const desks = yield* interns.desks;
+		const rebuild = (name: string) =>
+			Effect.gen(function* () {
+				yield* Effect.logInfo(`${name} is down for maintenance; rebuilding its Sprite`);
+				const golden = yield* office.setUpDesk(name).pipe(
+					Effect.catchTags({
+						OfficeError: (e) => Effect.succeed(e),
+						NoDesk: (e) => Effect.succeed(new Error(e.message)),
+					}),
+				);
+				if (typeof golden !== "string") {
+					yield* Effect.logError(`rebuilding ${name} for maintenance failed; it stays out of order: ${golden.message}`);
+					return yield* interns.setOutOfOrder(name, `maintenance rebuild failed: ${golden.message.slice(0, 500)}`);
+				}
+				yield* interns.saveDesk({ name, golden, occupant: null });
+				yield* interns.setOutOfOrder(name, null);
+				yield* Effect.logInfo(`${name} is back in service after maintenance (golden ${golden})`);
+			});
+		// A restart cut this rebuild off; start it over.
+		const cutOff = desks.find((d) => d.outOfOrder === MAINTENANCE);
+		if (cutOff) return yield* rebuild(cutOff.name);
+		if (desks.some((d) => d.outOfOrder !== null) || desks.length < 2) return;
+		const everyone = yield* interns.all;
+		const busy = new Set(everyone.filter((i) => i.status === "working").map((i) => i.sprite));
+		const due = [];
+		for (const d of desks.filter((d) => !busy.has(d.name) && !refreshing.has(d.name))) {
+			const created = yield* office.createdAt(d.name);
+			if (Date.now() - created >= maintenanceHours * 3_600_000) due.push({ d, created });
+		}
+		// Empty desks first, then the oldest Sprite; a fired intern's leftover files go as when the desk is next claimed.
+		due.sort((x, y) => Number(x.d.occupant !== null) - Number(y.d.occupant !== null) || x.created - y.created);
+		for (const { d } of due) {
+			// Fails when a hire claimed it or someone took it out of order meanwhile; then try the next.
+			if (Result.isSuccess(yield* outOfOrder(d.name, MAINTENANCE).pipe(Effect.result))) return yield* rebuild(d.name);
+		}
+	}).pipe(
+		Effect.withSpan("Hr.maintainDesks"),
+		Effect.catchCause((cause) => Effect.logError("desk maintenance failed", cause)),
+	);
+
+	return { claimDesk, furnish, report, outOfOrder, backInService, maintain };
 });

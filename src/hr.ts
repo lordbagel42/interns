@@ -116,7 +116,7 @@ export class Hr extends Context.Service<
 				);
 
 			const desks = yield* makeDesks;
-			const { claimDesk, furnish } = desks;
+			const { claimDesk } = desks;
 			const { board, teamwork, roster, matesOf } = yield* makeTeams;
 			const { elsewhere, remember, rememberPost, unsend, postElsewhere } = yield* makeElsewhere;
 			const { report, bugreport, exitInterview } = yield* makeReporter(watchUrl, stints);
@@ -539,7 +539,7 @@ export class Hr extends Context.Service<
 
 			const recover = makeRecover({
 				interns,
-				furnish,
+				desks,
 				cutOffRehires,
 				route: (e) => route(e),
 				wakeDue,

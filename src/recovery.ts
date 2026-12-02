@@ -7,7 +7,8 @@ import { isTeammate } from "./team.ts";
 /** HR's start after a restart: set up desks, replay cut-off hires, wake interns on leave, and rejoin working interns. */
 export const makeRecover = (hr: {
 	readonly interns: Interns["Service"];
-	readonly furnish: Effect.Effect<void, unknown>;
+	/** furnish sets up missing desks; maintain rebuilds one overdue free desk, if any. */
+	readonly desks: { readonly furnish: Effect.Effect<void, unknown>; readonly maintain: Effect.Effect<void> };
 	/** Interns whose rehire a restart cut off, by number; they don't rejoin. */
 	readonly cutOffRehires: Effect.Effect<ReadonlySet<number>>;
 	readonly route: (event: MessageEvent) => Effect.Effect<void, unknown>;
@@ -19,11 +20,13 @@ export const makeRecover = (hr: {
 }) =>
 	// Pi Durable resumes every interrupted run on its own; HR only has to sit back down next to each one.
 	Effect.gen(function* () {
-		const { interns, furnish, cutOffRehires, route, wakeDue, shift, withSeat } = hr;
-		yield* furnish.pipe(
+		const { interns, desks, cutOffRehires, route, wakeDue, shift, withSeat } = hr;
+		yield* desks.furnish.pipe(
 			Effect.catchCause((cause) => Effect.logError("setting up desks failed", cause)),
 			Effect.forkDetach(),
 		);
+		// One desk at a time, so the stagger comes from the schedule: an overdue desk waits for the previous rebuild.
+		yield* Effect.repeat(desks.maintain, Schedule.spaced("10 minutes")).pipe(Effect.forkDetach);
 		const cutOff = yield* cutOffRehires;
 		// Hires a restart cut off before their intern was on record start over; old ones are dropped.
 		for (const { key, event, at } of yield* interns.pendingHires) {
