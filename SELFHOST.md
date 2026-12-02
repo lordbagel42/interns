@@ -199,7 +199,8 @@ All are optional. Add the line to `.env` and run `fly secrets import --app APP <
 - `GUEST_HIRING`: `true` lets people off `HIRE_USERS` hire and use interns too, but not fire one early or let one go to free a desk. Default off.
 - `AUTO_JOIN_USERS`: member IDs whose "intern" message in a public channel HR is not in makes HR join and hire. Unset means the maintainer; empty means nobody.
 - `INTERN_BROADCASTS`: `false` stops interns' `@channel`, `@here` and `@everyone` from pinging anyone; the mention then posts as plain text. On by default. HR's back office can change it without a restart.
-- HR's back office can change these three from Slack ("HR, turn on guest hiring"); they take effect without a restart.
+- Interns send a direct message only inside their own thread: the whitelist is the person who started the thread, every person who sent a message in it, and the people its creator lets in. A post to anyone else is refused, by user ID or by DM channel, and HR posts a request in the thread with an Allow button. A popup asks the thread's creator to approve it. There is no setting for this list.
+- HR's back office can change these four from Slack ("HR, turn on guest hiring"); they take effect without a restart.
 - `HR_ADMINS`: member IDs, besides the maintainer, who may give HR's back office orders (read logs, change settings, delete HR's messages).
 - `ORG_NAME`: where the interns "work", as in "an intern at Acme". The default is the Slack workspace's name.
 - `PUBLIC_URL`: the front desk's address when it has a custom domain. The default is `https://APP.fly.dev`.

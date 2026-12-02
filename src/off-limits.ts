@@ -9,6 +9,12 @@ const OFF_LIMITS = /announce|bulletin|construct/i;
 /** Reads that only find out what a channel is called, which the guard itself needs. */
 const ALLOWED = new Set(["conversations.info"]);
 
+/** A Slack user ID, which chat.postMessage accepts to open a direct message and post in it. */
+const USER = /^U[A-Z0-9]{8,}$/;
+
+/** A direct message channel ID, which Slack gives each pair of people. */
+const DM = /^D[A-Z0-9]{8,}$/;
+
 const names = new Map<string, { name: string; at: number }>();
 
 /**
@@ -28,6 +34,118 @@ export const offLimits = async (web: WebClient, channel: string): Promise<boolea
 	} catch (e) {
 		return (e as { data?: { error?: string; needed?: string } }).data?.needed !== "groups:read";
 	}
+};
+
+/** Who sits at the other end of a DM channel, kept for ten minutes like a channel's name. */
+const dmUsers = new Map<string, { user: string; at: number }>();
+
+/**
+ * The person a direct message to `target` reaches: a user ID answers itself, and a DM channel ID asks Slack.
+ * Undefined means the target is not a direct message, or Slack will not say.
+ */
+export const dmUser = async (web: WebClient, target: string): Promise<string | undefined> => {
+	if (USER.test(target)) return target;
+	if (!DM.test(target)) return undefined;
+	const known = dmUsers.get(target);
+	if (known && Date.now() - known.at < 600_000) return known.user;
+	try {
+		const r = (await web.conversations.info({ channel: target })) as { channel?: { user?: string } };
+		const user = r.channel?.user;
+		if (!user) return undefined;
+		dmUsers.set(target, { user, at: Date.now() });
+		return user;
+	} catch {
+		return undefined;
+	}
+};
+
+/** The people in each thread, kept for ten minutes, by channel and thread timestamp. */
+const crowds = new Map<string, { users: ReadonlyArray<string>; at: number }>();
+
+/**
+ * The member IDs in a thread: the person who started it and every person who sent a message in it. This is the
+ * whitelist for direct messages, so a person who never wrote in the thread is not in it. An empty list means Slack
+ * did not answer, and then nobody is on it.
+ */
+export const threadPeople = async (web: WebClient, channel: string, thread: string): Promise<ReadonlyArray<string>> => {
+	const key = `${channel}:${thread}`;
+	const known = crowds.get(key);
+	if (known && Date.now() - known.at < 600_000) return known.users;
+	try {
+		const r = (await web.conversations.replies({ channel, ts: thread, limit: 1000 })) as {
+			messages?: ReadonlyArray<{ user?: string }>;
+		};
+		const users = [...new Set((r.messages ?? []).map((m) => m.user).filter((u): u is string => !!u))];
+		crowds.set(key, { users, at: Date.now() });
+		return users;
+	} catch (e) {
+		console.warn(`reading the people in thread ${key} failed, so no direct message is allowed there: ${e}`);
+		return [];
+	}
+};
+
+/** People a person in the thread let in by hand, kept for the life of the process. */
+const approved = new Map<string, Set<string>>();
+
+/** The people the thread's creator let in by hand, by channel and thread timestamp. */
+export const approvedDms = (channel: string, thread: string): ReadonlyArray<string> => [
+	...(approved.get(`${channel}:${thread}`) ?? []),
+];
+
+/** Adds a person to a thread's whitelist, after its creator approved the popup in Slack. */
+export const allowDm = (channel: string, thread: string, user: string) => {
+	const key = `${channel}:${thread}`;
+	const users = approved.get(key) ?? new Set<string>();
+	users.add(user);
+	approved.set(key, users);
+};
+
+/** An open request to add a person to a thread's whitelist, with the one-time code in its button. */
+export type DmAsk = {
+	readonly channel: string;
+	readonly thread: string;
+	readonly target: string;
+	readonly requester: string;
+	readonly ts: string;
+};
+
+/** Open requests by their one-time code, and by what they ask for, so a retry does not ask again. */
+const asks = new Map<string, DmAsk>();
+const askKeys = new Map<string, string>();
+
+/** The open request for this thread and person, if the intern already asked for it. */
+export const openDmAsk = (channel: string, thread: string, target: string): DmAsk | undefined => {
+	const nonce = askKeys.get(`${channel}:${thread}:${target}`);
+	return nonce === undefined ? undefined : asks.get(nonce);
+};
+
+/** Remembers an open request and returns its one-time code. */
+export const askDm = (nonce: string, ask: DmAsk) => {
+	asks.set(nonce, ask);
+	askKeys.set(`${ask.channel}:${ask.thread}:${ask.target}`, nonce);
+	return nonce;
+};
+
+/** The open request with this one-time code, without taking it out. */
+export const getDmAsk = (nonce: string): DmAsk | undefined => asks.get(nonce);
+
+/** Takes an open request out, so a click works once. */
+export const takeDmAsk = (nonce: string): DmAsk | undefined => {
+	const ask = asks.get(nonce);
+	if (!ask) return undefined;
+	asks.delete(nonce);
+	askKeys.delete(`${ask.channel}:${ask.thread}:${ask.target}`);
+	return ask;
+};
+
+/**
+ * Whether a direct message to `target` may go out: the whitelist is the people in the thread, the person who
+ * started it and everyone who sent a message in it, plus the people its creator let in by hand.
+ */
+export const mayDm = async (web: WebClient, channel: string, thread: string, target: string): Promise<boolean> => {
+	const user = await dmUser(web, target);
+	if (user === undefined) return false;
+	return (await threadPeople(web, channel, thread)).includes(user) || approvedDms(channel, thread).includes(user);
 };
 
 /**
