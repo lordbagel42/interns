@@ -4,6 +4,12 @@
       "on": "raygen/toolbox",
       "name": "otel",
       "root": "collector"
+    },
+    "observe": {
+      "on": "raygen/toolbox",
+      "name": "observe",
+      "root": "observe",
+      "private": true
     }
   }
 }
