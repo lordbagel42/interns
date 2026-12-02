@@ -706,7 +706,14 @@ export class Slack extends Context.Service<
 						const sent = LISTS.has(method)
 							? { ...args, types: "public_channel" }
 							: POSTS.has(method)
-								? { ...Object.fromEntries(Object.entries(args).filter(([k]) => k !== "icon_emoji")), ...as(persona) }
+								? {
+										...Object.fromEntries(Object.entries(args).filter(([k]) => k !== "icon_emoji")),
+										// A broadcast posts as Intern HR, like the message tool's, or Slack drops the ping.
+										...(typeof args.text === "string" && broadcast(args.text)
+											? { text: `*${badge(persona)}:* ${args.text}` }
+											: {}),
+										...sender(persona, typeof args.text === "string" ? args.text : ""),
+									}
 								: EDITS.has(method)
 									? Object.fromEntries(Object.entries(args).filter(([k]) => k !== "thread_ts"))
 									: args;
