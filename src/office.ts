@@ -15,7 +15,7 @@ import {
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createCodingTools } from "@earendil-works/pi-durable/tools";
-import { SpritesClient } from "@fly/sprites";
+import { SpritesClient, type StreamMessage } from "@fly/sprites";
 import { createSpritesExtension, SpritesEnvPool } from "@flydotio/pi-durable-sprites";
 import { systemPrompt } from "@openuidev/channels/slack";
 import { Context, Effect, Layer, Option, Redacted, Schema } from "effect";
@@ -118,6 +118,19 @@ const WARM_BROWSERS = `agent-browser open about:blank; cd /home/sprite && node -
 
 /** How long a shutdown waits for running tool calls; fly.toml's kill_timeout (300 s) leaves room to close after. */
 const DRAIN_MS = 240_000;
+
+/**
+ * Waits out a checkpoint or restore stream. The server reports a failed one as an `error` event that the stream's own
+ * `processAll` passes over, which made a failed restore look done and sent the wipe's calls to a Sprite mid-failure.
+ */
+const finish = async (stream: { processAll(handler: (m: StreamMessage) => void): Promise<void> }) => {
+	// Only the last event counts: an `error` that more events follow is not fatal.
+	let last: StreamMessage | undefined;
+	await stream.processAll((m) => {
+		last = m;
+	});
+	if (last?.type === "error") throw new Error(last.error ?? last.data ?? "checkpoint operation failed");
+};
 
 const isSpriteLimit = (e: unknown) => /limited to \d+ sprites|sprite limit/i.test(String(e));
 
@@ -431,7 +444,7 @@ export class Office extends Context.Service<
 				await sprite.updateURLSettings({ auth: "public" });
 				// Postgres shut down cleanly answers about 4 s after each restore; checkpointed running, it recovers first (8 to 16 s).
 				await sprite.execFile("sprite-env", ["services", "stop", "postgres"]);
-				await (await sprite.createCheckpoint(GOLDEN)).processAll(() => {});
+				await finish(await sprite.createCheckpoint(GOLDEN));
 				await sprite.execFile("sprite-env", ["services", "start", "postgres"]);
 				const golden = (await sprite.listCheckpoints()).find((c) => c.comment === GOLDEN);
 				if (!golden) throw new Error(`${name}: golden checkpoint missing`);
@@ -461,13 +474,13 @@ export class Office extends Context.Service<
 				refreshDesk: (name, golden) =>
 					op("refreshDesk", async () => {
 						sprites.release(name);
-						await (await client.sprite(name).restoreCheckpoint(golden)).processAll(() => {});
+						await finish(await client.sprite(name).restoreCheckpoint(golden));
 						return provision(name);
 					}),
 				resetDesk: (name, golden) =>
 					op("resetDesk", async () => {
 						sprites.release(name);
-						await (await client.sprite(name).restoreCheckpoint(golden)).processAll(() => {});
+						await finish(await client.sprite(name).restoreCheckpoint(golden));
 						// After a restore, a browser's first start reads it from cold storage and takes about 25 seconds. Start
 						// both in the background now, without waiting, so the intern's first screenshot doesn't pay for it.
 						void client
