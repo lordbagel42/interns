@@ -68,6 +68,12 @@ const OFF_LIMITS =
 	/^(auth\.revoke|apps\.|admin\.|oauth\.|openid\.|tooling\.|files\.upload|files\.delete|conversations\.(invite|kick|archive|rename|leave|close))/;
 /** Methods that change a message, which an intern may use on their own messages only. */
 const EDITS = new Set(["chat.update", "chat.delete"]);
+/**
+ * Methods that change a ping group (a Slack user group): its name, its handle, or who is in it. Only HR's keeper may
+ * call them. Reading the list of groups and their members is open to any intern.
+ */
+const changesPingGroup = (method: string) =>
+	method.startsWith("usergroups.") && method !== "usergroups.list" && method !== "usergroups.users.list";
 /** Argument names that point at a conversation, which must be public or the intern's own. */
 const CHANNEL_ARGS = ["channel", "channel_id"] as const;
 /** Largest file an intern may download, so one file can't fill HR's memory. */
@@ -228,6 +234,11 @@ export class Slack extends Context.Service<
 			persona: Persona,
 			home: string,
 			homeThread: string,
+			/**
+			 * The person who hired the intern. Only the keeper, who runs this front desk, may change a ping group with
+			 * this intern: anyone else's request is refused before Slack sees it.
+			 */
+			hirer: string,
 		): Effect.Effect<unknown, SlackError>;
 		/**
 		 * Searches public channels with assistant.search.context. Uses the user token when there is one; otherwise the
@@ -244,7 +255,7 @@ export class Slack extends Context.Service<
 	static readonly layer = Layer.effect(
 		Slack,
 		Effect.gen(function* () {
-			const { slackToken, slackUserToken, slackUrl, orgName, access } = yield* AppConfig;
+			const { slackToken, slackUserToken, slackUrl, orgName, access, maintainer } = yield* AppConfig;
 			const sql = yield* SqlClient.SqlClient;
 			const clientOptions = {
 				// The default retries for half an hour; a stuck call should fail fast and show up in the logs.
@@ -296,6 +307,11 @@ export class Slack extends Context.Service<
 							Effect.orElseSucceed(() => id),
 						);
 
+			/**
+			 * The person who runs this front desk, by the name HR calls them: only they may change a ping group, a Slack
+			 * user group. Every intern of theirs may change one; everyone else's intern is refused.
+			 */
+			const keeper = maintainer ? yield* userName(maintainer) : "whoever runs Intern HR";
 			const handles = new Map<string, string>();
 			const userHandle = (id: string) =>
 				handles.has(id)
@@ -660,11 +676,15 @@ export class Slack extends Context.Service<
 						Effect.tapError((e) => Effect.logWarning(`a card interaction failed: ${e.message}`)),
 						Effect.ignore,
 					),
-				api: (method, args, persona, home, homeThread) =>
+				api: (method, args, persona, home, homeThread, hirer) =>
 					Effect.gen(function* () {
 						const refuse = (message: string) => Effect.fail(new SlackError({ method, message }));
 						if (!METHOD.test(method)) return yield* refuse(`"${method}" is not a Slack method name.`);
 						if (OFF_LIMITS.test(method)) return yield* refuse(`${method} is off limits for interns.`);
+						if (changesPingGroup(method) && hirer !== keeper)
+							return yield* refuse(
+								`${method} changes a ping group, and only ${keeper} can change ping groups. Ask ${keeper} to make this change.`,
+							);
 						for (const key of CHANNEL_ARGS) {
 							const id = args[key];
 							if (id !== undefined && !(typeof id === "string" && (yield* conversationAllowed(id, home))))
