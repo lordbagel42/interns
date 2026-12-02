@@ -735,10 +735,11 @@ export class Hr extends Context.Service<
 					}
 				}
 
-				// Only a message that opens with "rehire" is a rehire; "i can rehire them" is just talk.
-				const rehireMatch = /^\s*rehire\s+(?:intern\s+)?#?([\d,]+|[a-z]+)\b(.*)$/is.exec(
-					text.replace(/<@[A-Z0-9]+>/g, ""),
-				);
+				// Only a message that opens with "rehire" (after "intern", "HR" or "please") is a rehire; "i can rehire them" is just talk.
+				const rehireMatch =
+					/^\s*(?:(?:intern|hr|please|pls)\b[\s,:]*)*rehire\s+(?:intern\s+)?#?([\d,]+|[a-z]+)\b(.*)$/is.exec(
+						text.replace(/<@[A-Z0-9]+>/g, ""),
+					);
 				if (rehireMatch) {
 					if (!(yield* slack.confirm(event))) return yield* decide("Slack could not confirm it");
 					if (!access.canHire(user)) {
