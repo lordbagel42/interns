@@ -452,8 +452,11 @@ export class Office extends Context.Service<
 								: new OfficeError({ op: "setUpDesk", message: String(e) }),
 					}),
 				goldenIsCurrent: (name, golden) =>
+					// A week-old golden counts as outdated too, so Chrome and the other tools on it get their security updates.
 					op("goldenIsCurrent", async () =>
-						(await client.sprite(name).listCheckpoints()).some((c) => c.id === golden && c.comment === GOLDEN),
+						(await client.sprite(name).listCheckpoints()).some(
+							(c) => c.id === golden && c.comment === GOLDEN && Date.now() - c.createTime.getTime() < 7 * 86_400_000,
+						),
 					),
 				refreshDesk: (name, golden) =>
 					op("refreshDesk", async () => {
