@@ -13,5 +13,5 @@
 		"exactOptionalPropertyTypes": false,
 		"types": ["node"]
 	},
-	"include": ["src", "collector", "observe"]
+	"include": ["src", "observe/server", "observe/q.ts"]
 }

@@ -1,209 +1,142 @@
-/**
- * q: the command line for the front desk's telemetry in OpenObserve and for the collector's error desk. It runs in the
- * observe deployment, where it has OpenObserve's credentials:
- *
- *   amp boxes exec raygen/toolbox --deployment observe --as-app -- node q.ts <command> ...
- *
- * `node q.ts help` lists the commands.
- */
-const HELP = `q: query the front desk's telemetry (OpenObserve SQL) and its error groups.
+import { operation, overview, sql, trace } from "./server/api.ts";
+import { changeStatus, errorDetail, listErrors } from "./server/errors.ts";
 
-  traces "<SQL>"     spans, FROM default. Columns: operation_name, service_name, duration (µs), start_time,
-                     span_status (OK, ERROR, UNSET), status_message, trace_id, span_id, reference_parent_span_id,
-                     and every span attribute with . and - turned into _ (llm_model, tool_name, url_full, ...)
-  logs "<SQL>"       log records, FROM default. Columns: body, severity (Info, Warning, Error, Fatal),
-                     severity_number, trace_id, span_id, service_name, exception_type, exception_message, ...
-  metrics "<SQL>"    one stream per metric, such as FROM "process_cpu_utilization" or "nodejs_eventloop_utilization".
-                     Columns: value, _timestamp, plus the metric's attributes
-  trace <trace_id>   one trace as a waterfall: each span's start offset, duration and status, with its logs
-  streams [type]     the streams there are, with their sizes
-  schema <type> [stream]   a stream's columns
+const HELP = `q: query the front desk's telemetry. It is SQLite; AGENTS.md lists the tables.
 
-  errors [open|fixed|ignored|all]   the error desk's groups (default open)
-  error <fingerprint>               one group with its latest occurrences
+  sql "<SQL>"            read-only SQL. :since (now minus --since) and :now are bound when used, in ms.
+  ops                    every operation in --since: count, errors, p50/p95/p99/max ms, by total time
+  op "<span name>"       one operation: latency stats, its slowest and its failed spans
+  trace <trace_id>       one trace as a waterfall, with the logs written in each span
+  errors [open|fixed|ignored|all]   error groups (default open)
+  error <fingerprint>               one group with its latest occurrences and stack traces
   fixed <fingerprint> "<note>"      mark it fixed (say which commit); a recurrence is reported as a regression
-  ignore <fingerprint> "<note>"     mark it expected; it is counted and never reported again
+  ignore <fingerprint> "<note>"     mark it expected; counted but never reported again
   reopen <fingerprint>
 
-Options for SQL and trace: --since 1h (the default; 30m, 6h, 7d, ...), --until <ISO time>, --size 100,
---all (keep resource columns such as service_process_*), --raw (OpenObserve's whole answer).
-_timestamp is in microseconds. Always ORDER BY and LIMIT; for counts use GROUP BY, as in
-  logs "SELECT severity, count(*) AS n FROM default GROUP BY severity ORDER BY n DESC"
-  traces "SELECT operation_name, count(*) AS n, avg(duration)/1000 AS avg_ms, max(duration)/1000 AS max_ms FROM default GROUP BY operation_name ORDER BY n DESC LIMIT 30"
-`;
+  --since 1h (default; 30m, 6h, 2d...)   --size 200 (rows printed by sql)
+Times in the tables are ms since the epoch; sql prints columns named start, time, at, first_seen or last_seen as ISO.
 
-const o2 = `http://127.0.0.1:${process.env.PORT ?? 5080}/api/default`;
-const auth = `Basic ${Buffer.from(`${process.env.ZO_ROOT_USER_EMAIL}:${process.env.ZO_ROOT_USER_PASSWORD}`).toString("base64")}`;
-const errorsDesk = `http://127.0.0.1:${process.env.ERRORS_PORT ?? 14318}`;
+  q sql "SELECT name, count(*) n, avg(duration) avg_ms FROM spans WHERE start > :since GROUP BY name ORDER BY n DESC LIMIT 20"
+  q sql "SELECT time, severity, body, trace_id FROM logs WHERE severity_number >= 13 AND time > :since ORDER BY time DESC LIMIT 50" --since 1d
+  q sql "SELECT name, attributes->>'$.\\"tool.name\\"' tool, duration FROM spans WHERE name LIKE 'tool.%' ORDER BY start DESC LIMIT 20"
+  q sql "SELECT time, sum(value) FROM metrics WHERE name = 'process.memory.usage' AND time > :since GROUP BY time ORDER BY time"
+`;
 
 const [command = "help", ...rest] = process.argv.slice(2);
 const flags = new Map<string, string>();
 const args: string[] = [];
 for (let i = 0; i < rest.length; i++) {
-	const a = rest[i];
-	if (a === "--all" || a === "--raw") flags.set(a.slice(2), "true");
-	else if (a.startsWith("--")) flags.set(a.slice(2), rest[++i] ?? "");
-	else args.push(a);
+	if (rest[i].startsWith("--")) flags.set(rest[i].slice(2), rest[++i] ?? "");
+	else args.push(rest[i]);
 }
 
-const units: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400, w: 604800 };
-const micros = (ms: number) => Math.round(ms * 1000);
-const since = (text: string) => {
-	const m = /^(\d+(?:\.\d+)?)([smhdw])$/.exec(text);
-	if (!m) throw new Error(`--since takes a duration such as 30m, 6h or 7d, not ${text}`);
-	return Date.now() - Number(m[1]) * units[m[2]] * 1000;
-};
-const range = (defaultSince = "1h") => {
-	const end = flags.has("until") ? Date.parse(flags.get("until") as string) : Date.now();
-	return { start_time: micros(since(flags.get("since") ?? defaultSince)), end_time: micros(end) + 60_000_000 };
-};
+const units: Record<string, number> = { s: 1e3, m: 6e4, h: 36e5, d: 864e5, w: 6048e5 };
+const sinceText = flags.get("since") ?? "1h";
+const match = /^(\d+(?:\.\d+)?)([smhdw])$/.exec(sinceText);
+if (!match) {
+	console.error(`--since takes a duration such as 30m, 6h or 7d, not ${sinceText}`);
+	process.exit(1);
+}
+const since = Number(match[1]) * units[match[2]];
 
-const call = async (url: string, init: RequestInit = {}) => {
-	const res = await fetch(url, {
-		...init,
-		headers: { authorization: auth, "content-type": "application/json", ...init.headers },
-		signal: AbortSignal.timeout(50_000),
-	});
-	const body = await res.text();
-	if (!res.ok) throw new Error(`HTTP ${res.status}: ${body.slice(0, 2000)}`);
-	return JSON.parse(body) as Record<string, unknown>;
-};
-
-type Hit = Record<string, unknown>;
-const search = async (type: string, sql: string, size: number, time = range()) =>
-	(await call(`${o2}/_search?type=${type}`, {
-		method: "POST",
-		body: JSON.stringify({ query: { sql, size, ...time } }),
-	})) as {
-		hits: Hit[];
-		total: number;
-		took: number;
-	};
-
-/** Resource columns repeat on every row; they hide what the row says. */
-const noise =
-	/^(_o2_ingest_ts|__hash__|flags?|dropped_attributes_count|links|events|traceid|spanid|effect_fiberid|instrumentation_library_version|service_service_version|(service_)?(host|os|process|telemetry|service_instance)_.*)$/;
-const iso = (us: unknown) => (typeof us === "number" ? new Date(us / 1000).toISOString() : us);
-const tidy = (hit: Hit): Hit =>
+const timeColumns = new Set(["start", "time", "at", "first_seen", "last_seen", "changed_at"]);
+const iso = (row: Record<string, unknown>) =>
 	Object.fromEntries(
-		Object.entries(hit)
-			.filter(([k, v]) => flags.has("all") || (!noise.test(k) && v !== "" && v !== null && v !== "[]"))
-			.map(([k, v]) => [k, k === "_timestamp" ? iso(v) : v]),
+		Object.entries(row).map(([k, v]) => [
+			k,
+			timeColumns.has(k) && typeof v === "number" && v > 1e12 ? new Date(v).toISOString() : v,
+		]),
 	);
-const print = (rows: unknown[]) => {
-	for (const row of rows) console.log(JSON.stringify(row));
-};
+const print = (value: unknown) => console.log(JSON.stringify(value, null, 1));
+const round = (n: number) => Math.round(n * 10) / 10;
 
-const sql = async (type: string) => {
-	const query = args[0];
-	if (!query) throw new Error(`${type} takes a SQL query; see node q.ts help`);
-	const result = await search(type, query, Number(flags.get("size") ?? 100));
-	if (flags.has("raw")) return console.log(JSON.stringify(result, null, 1));
-	print(result.hits.map(tidy));
-	console.error(`${result.hits.length} of ${result.total} rows in ${result.took} ms`);
-};
-
-/** A trace as a waterfall: spans indented under their parents, each with its offset from the trace's start. */
-const trace = async (id: string) => {
-	if (!/^[0-9a-f]{32}$/.test(id)) throw new Error("trace takes a 32-character hex trace id");
-	const time = range("7d");
-	const [{ hits: spans }, { hits: logs }] = await Promise.all([
-		search("traces", `SELECT * FROM default WHERE trace_id = '${id}' ORDER BY start_time`, 2000, time),
-		search("logs", `SELECT * FROM default WHERE trace_id = '${id}' ORDER BY _timestamp`, 1000, time),
-	]);
-	if (spans.length === 0 && logs.length === 0)
-		return console.log(`no spans or logs for ${id} in that time; try --since 30d`);
-	const t0 = Math.min(...spans.map((s) => Number(s.start_time) / 1e6), ...logs.map((l) => Number(l._timestamp) / 1e3));
-	const children = new Map<string, Hit[]>();
+const waterfall = (id: string) => {
+	const { spans, logs } = trace(id);
+	if (spans.length === 0 && logs.length === 0) return console.log(`no spans or logs for trace ${id}`);
+	const t0 = Math.min(...spans.map((s) => s.start), ...logs.map((l) => l.time));
 	const ids = new Set(spans.map((s) => s.span_id));
+	const children = new Map<string, typeof spans>();
 	for (const s of spans) {
-		const parent = ids.has(s.reference_parent_span_id) ? String(s.reference_parent_span_id) : "";
+		const parent = s.parent_id && ids.has(s.parent_id) ? s.parent_id : "";
 		children.set(parent, [...(children.get(parent) ?? []), s]);
 	}
-	const logsOf = (span: unknown) => logs.filter((l) => l.span_id === span);
-	const attributes = (s: Hit) =>
-		Object.entries(tidy(s))
-			.filter(
-				([k]) =>
-					!/^(_timestamp|start_time|end_time|duration|operation_name|service_name|span_id|trace_id|reference_.*|span_kind|span_status|status_code|status_message)$/.test(
-						k,
-					),
-			)
-			.map(([k, v]) => `${k}=${typeof v === "string" ? v.replace(/\s+/g, " ").slice(0, 120) : v}`)
-			.join(" ");
+	const line = (v: unknown) => String(v).replace(/\s+/g, " ");
 	const walk = (parent: string, depth: number) => {
 		for (const s of children.get(parent) ?? []) {
-			const at = (Number(s.start_time) / 1e6 - t0).toFixed(1);
-			const status = s.span_status === "ERROR" ? ` ERROR ${s.status_message ?? ""}` : "";
-			console.log(
-				`${"  ".repeat(depth)}+${at}ms ${(Number(s.duration) / 1000).toFixed(1)}ms ${s.operation_name}${status}  ${attributes(s)}`,
-			);
-			for (const l of logsOf(s.span_id))
-				console.log(
-					`${"  ".repeat(depth + 1)}· +${(Number(l._timestamp) / 1e3 - t0).toFixed(1)}ms ${l.severity}: ${String(l.body).slice(0, 400)}`,
-				);
-			walk(String(s.span_id), depth + 1);
+			const pad = "  ".repeat(depth);
+			const attrs = Object.entries(s.attributes)
+				.map(([k, v]) => `${k}=${line(typeof v === "string" ? v : JSON.stringify(v)).slice(0, 120)}`)
+				.join(" ");
+			const failed = s.status === "error" ? ` ERROR ${line(s.status_message)}` : "";
+			console.log(`${pad}+${round(s.start - t0)}ms ${round(s.duration)}ms ${s.name}${failed}  ${attrs}`);
+			for (const e of s.events)
+				if (e.name === "exception")
+					console.log(`${pad}  ! ${line(e.attributes["exception.type"])}: ${line(e.attributes["exception.message"])}`);
+			for (const l of logs.filter((l) => l.span_id === s.span_id))
+				console.log(`${pad}  · +${round(l.time - t0)}ms ${l.severity}: ${line(l.body).slice(0, 400)}`);
+			walk(s.span_id, depth + 1);
 		}
 	};
-	console.log(`trace ${id}, ${spans.length} spans, ${logs.length} logs, starting ${new Date(t0).toISOString()}`);
+	console.log(`trace ${id}: ${spans.length} spans, ${logs.length} logs, from ${new Date(t0).toISOString()}`);
 	walk("", 0);
-	const loose = logs.filter((l) => !ids.has(l.span_id));
-	for (const l of loose)
-		console.log(`· +${(Number(l._timestamp) / 1e3 - t0).toFixed(1)}ms ${l.severity}: ${String(l.body).slice(0, 400)}`);
+	for (const l of logs.filter((l) => !l.span_id || !ids.has(l.span_id)))
+		console.log(`· +${round(l.time - t0)}ms ${l.severity}: ${line(l.body).slice(0, 400)}`);
 };
 
-const streams = async (type?: string) => {
-	const { list } = (await call(`${o2}/streams${type ? `?type=${type}` : ""}`)) as {
-		list: { name: string; stream_type: string; stats: { doc_num: number; storage_size: number } }[];
-	};
-	for (const s of list)
-		console.log(`${s.stream_type}\t${s.name}\t${s.stats.doc_num} rows\t${s.stats.storage_size.toFixed(1)} MB`);
-};
-
-const schema = async (type: string, stream = "default") => {
-	const { schema } = (await call(`${o2}/streams/${encodeURIComponent(stream)}/schema?type=${type}`)) as {
-		schema: { name: string; type: string }[];
-	};
-	for (const f of schema) console.log(`${f.name}\t${f.type}`);
-};
-
-const desk = async (path: string, body?: unknown) => {
-	const res = await fetch(`${errorsDesk}${path}`, {
-		method: body === undefined ? "GET" : "POST",
-		body: body === undefined ? undefined : JSON.stringify(body),
-		signal: AbortSignal.timeout(50_000),
-	});
-	console.log(await res.text());
-};
-
-const main = async () => {
-	const fp = args[0] ?? "";
+const main = () => {
+	const [a, b] = args;
 	switch (command) {
-		case "traces":
-		case "logs":
-		case "metrics":
-			return sql(command);
+		case "sql": {
+			if (!a) throw new Error('sql takes a query, as in q sql "SELECT count(*) FROM spans"');
+			const { rows, truncated } = sql(a, since);
+			const size = Number(flags.get("size") ?? 200);
+			for (const row of rows.slice(0, size)) console.log(JSON.stringify(iso(row)));
+			console.error(`${Math.min(rows.length, size)} of ${rows.length}${truncated ? "+" : ""} rows`);
+			return;
+		}
+		case "ops":
+			for (const op of overview(since).operations)
+				console.log(
+					JSON.stringify({
+						name: op.name,
+						count: op.count,
+						errors: op.errors,
+						p50: round(op.p50),
+						p95: round(op.p95),
+						p99: round(op.p99),
+						max: round(op.max),
+						totalMs: Math.round(op.total),
+					}),
+				);
+			return;
+		case "op": {
+			if (!a) throw new Error('op takes a span name, as in q op "Hr.shift"');
+			const { buckets: _, histogram: __, ...rest } = operation(a, since);
+			return print({
+				...rest,
+				slowest: rest.slowest.map((s) => iso(s)),
+				failed: rest.failed.map((s) => iso(s)),
+			});
+		}
 		case "trace":
-			return trace(fp);
-		case "streams":
-			return streams(args[0]);
-		case "schema":
-			return schema(args[0] ?? "traces", args[1]);
+			if (!a) throw new Error("trace takes a trace id");
+			return waterfall(a);
 		case "errors":
-			return desk(`/errors?status=${args[0] ?? "open"}`);
+			return print(listErrors(a ?? "open"));
 		case "error":
-			return desk(`/errors/${fp}`);
+			return print(errorDetail(a ?? "") ?? `no error group ${a}`);
 		case "fixed":
 		case "ignore":
-			return desk(`/errors/${fp}/${command}`, { note: args[1] ?? "" });
 		case "reopen":
-			return desk(`/errors/${fp}/reopen`, {});
+			return print(changeStatus(a ?? "", command, b ?? null) ?? `no error group ${a}`);
 		default:
 			console.log(HELP);
 	}
 };
 
-main().catch((e: unknown) => {
+try {
+	main();
+} catch (e) {
 	console.error(e instanceof Error ? e.message : e);
 	process.exit(1);
-});
+}

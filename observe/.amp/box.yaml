@@ -1,19 +1,10 @@
-# OpenObserve: the web UI and SQL store for the front desk's traces, metrics and logs. See observe/AGENTS.md.
-build: >-
-  curl -fsSL https://downloads.openobserve.ai/releases/openobserve/v1.2.0/openobserve-v1.2.0-linux-amd64.tar.gz
-  | tar xz openobserve
+# Observe: stores the front desk's telemetry in SQLite and shows it. See observe/AGENTS.md.
+build: pnpm install --frozen-lockfile && pnpm build
 source: false
-artifacts: [openobserve, q.ts, AGENTS.md]
+artifacts: [dist, server, q.ts, package.json, AGENTS.md]
 services:
-  openobserve:
-    command: sh -c 'ZO_HTTP_PORT="$PORT" ZO_DATA_DIR="$AMP_DEPLOYMENT_DATA_DIRECTORY" exec ./openobserve'
+  web:
+    command: node server/main.ts
     env:
-      ZO_HTTP_ADDR: 0.0.0.0
-      ZO_GRPC_ADDR: 127.0.0.1
-      ZO_GRPC_PORT: "15081"
-      ZO_TELEMETRY: "false"
-      ZO_COMPACT_DATA_RETENTION_DAYS: "30"
-      ZO_MEMORY_CACHE_MAX_SIZE: "256"
-      ZO_MEMORY_CACHE_DATAFUSION_MAX_SIZE: "256"
-      # For q.ts, which also reads the collector's error desk.
-      ERRORS_PORT: "14318"
+      # The collector (collector/.amp/box.yaml) sends OTLP here.
+      INGEST_PORT: "14318"

@@ -21,11 +21,13 @@ jobs:
             sprite/openui/pnpm-lock.yaml
             mail/pnpm-lock.yaml
             sites/pnpm-lock.yaml
+            observe/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm --dir web install --frozen-lockfile
       - run: pnpm --dir sprite/openui install --frozen-lockfile
       - run: pnpm --dir mail install --frozen-lockfile
       - run: pnpm --dir sites install --frozen-lockfile
+      - run: pnpm --dir observe install --frozen-lockfile
       - run: pnpm run ci
         env:
           # The shellcheck package downloads its binary from GitHub's API; without a token it hits the rate limit (403).

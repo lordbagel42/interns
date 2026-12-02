@@ -2,8 +2,8 @@
 
 ## Checks
 
-- Run `pnpm run ci` before every commit and push, and fix everything it reports. Do not push a change that fails it locally. It runs the same checks as GitHub Actions (`.github/workflows/ci.yml`) on all three projects (the front desk in `src/`, the wall in `web/`, and the dashboard site in `sprite/openui/`): Biome, oxlint, shellcheck, `tsc`, `svelte-check`, and both builds.
-- Run `pnpm run bootstrap` once first; it installs all three projects. (`pnpm ci` and `pnpm setup` are pnpm's own commands, so use `pnpm run`.)
+- Run `pnpm run ci` before every commit and push, and fix everything it reports. Do not push a change that fails it locally. It runs the same checks as GitHub Actions (`.github/workflows/ci.yml`) on every project (the front desk in `src/`, the wall in `web/`, the dashboard site in `sprite/openui/`, and the telemetry page in `observe/`): Biome, oxlint, shellcheck, `tsc`, `svelte-check`, and both builds.
+- Run `pnpm run bootstrap` once first; it installs every project. (`pnpm ci` and `pnpm setup` are pnpm's own commands, so use `pnpm run`.)
 - Every push to `main` deploys to production: Fly's GitHub integration (the `Fly.io` check on the commit) builds and deploys it, so there is no `fly deploy` step. Pushing to `main` is shipping.
 - You may ship without human review or permission, especially small changes: once `pnpm run ci` passes, commit and push to `main` yourself instead of asking first.
 - CI also builds the Docker image Fly deploys. If you change the `Dockerfile` and have Docker, run `docker build .` too.
@@ -13,7 +13,7 @@
 ## Telemetry
 
 - `src/telemetry.ts` starts OpenTelemetry for the front desk: traces, metrics and logs over OTLP/HTTP. It sends to `OTEL_EXPORTER_OTLP_ENDPOINT` with `OTEL_EXPORTER_OTLP_HEADERS`, or to Axiom when `AXIOM_TOKEN` is set (`AXIOM_DATASET`, `AXIOM_METRICS_DATASET`, `AXIOM_LOGS_DATASET`). With neither it does nothing.
-- Upstream's front desk sends to the collector in `collector/`, an Amp Box deployment, which keeps everything in OpenObserve (`observe/`). To look at traces, logs, metrics or error groups, use `q` from `observe/AGENTS.md`; it replaces Axiom. `collector/AGENTS.md` says how the error desk reports new errors to the Amp thread that fixes them.
+- Upstream's front desk sends to the collector in `collector/`, an Amp Box deployment, which passes everything to observe (`observe/`): SQLite, a page at https://observe--raygen.onamp.dev, and the error groups it reports to the Amp thread that fixes them. To look at traces, logs, metrics or errors, use `q` from `observe/AGENTS.md`; it replaces Axiom.
 - The automatic instrumentation makes spans for HTTP, fetch, DNS and the other Node modules, and metrics for the event loop, the heap and the machine. Every Effect log also leaves as a log record in the span it was written in, so `Effect.logError` with its cause is how an error reaches the collector. The code makes spans for Slack calls, model calls, Claude calls, every intern tool call and every `Effect.fn`.
 - Use `Effect.fn("Name")`, `withSpan` or `traced` for new work, and `count` or `observe` for new numbers. Do not add a SIGTERM handler: `main.ts` stops the SDK as the last finalizer, after the drain.
 

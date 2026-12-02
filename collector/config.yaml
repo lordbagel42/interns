@@ -1,14 +1,9 @@
 # The OpenTelemetry Collector for the front desk. It takes OTLP over HTTP on the deployment's port, with the bearer
-# token in OTEL_TOKEN, sends every trace, metric and log record to OpenObserve (the observe deployment on the same Box),
-# and passes the errors (failed spans and ERROR or worse log records) to errors.ts, which groups them and reports new ones.
+# token in OTEL_TOKEN, and passes every trace, metric and log record on to observe, the deployment on the same Box that
+# stores them and shows them.
 extensions:
   bearertokenauth:
     token: ${env:OTEL_TOKEN}
-  # OpenObserve's root user, which the Box gives every deployment.
-  basicauth/openobserve:
-    client_auth:
-      username: ${env:ZO_ROOT_USER_EMAIL}
-      password: ${env:ZO_ROOT_USER_PASSWORD}
 
 receivers:
   otlp:
@@ -21,30 +16,20 @@ receivers:
 processors:
   memory_limiter:
     check_interval: 1s
-    limit_mib: 512
-    spike_limit_mib: 128
+    limit_mib: 256
+    spike_limit_mib: 64
   batch: {}
-  filter/errors:
-    error_mode: ignore
-    traces:
-      span:
-        - status.code != STATUS_CODE_ERROR
-    logs:
-      log_record:
-        - severity_number < SEVERITY_NUMBER_ERROR
+  # Counters and histograms arrive as running totals since the front desk started; observe stores each interval's own.
+  cumulativetodelta: {}
 
 exporters:
-  otlp_http/openobserve:
-    endpoint: http://127.0.0.1:${env:OPENOBSERVE_PORT}/api/default
-    auth:
-      authenticator: basicauth/openobserve
-  otlp_http/errors:
-    endpoint: http://127.0.0.1:${env:ERRORS_PORT}
+  otlp_http/observe:
+    endpoint: http://127.0.0.1:${env:OBSERVE_INGEST_PORT}
     encoding: json
     compression: none
 
 service:
-  extensions: [bearertokenauth, basicauth/openobserve]
+  extensions: [bearertokenauth]
   telemetry:
     metrics:
       level: none
@@ -52,20 +37,12 @@ service:
     traces:
       receivers: [otlp]
       processors: [memory_limiter, batch]
-      exporters: [otlp_http/openobserve]
+      exporters: [otlp_http/observe]
     metrics:
       receivers: [otlp]
-      processors: [memory_limiter, batch]
-      exporters: [otlp_http/openobserve]
+      processors: [memory_limiter, cumulativetodelta, batch]
+      exporters: [otlp_http/observe]
     logs:
       receivers: [otlp]
       processors: [memory_limiter, batch]
-      exporters: [otlp_http/openobserve]
-    traces/errors:
-      receivers: [otlp]
-      processors: [memory_limiter, filter/errors, batch]
-      exporters: [otlp_http/errors]
-    logs/errors:
-      receivers: [otlp]
-      processors: [memory_limiter, filter/errors, batch]
-      exporters: [otlp_http/errors]
+      exporters: [otlp_http/observe]

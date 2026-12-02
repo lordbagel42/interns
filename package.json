@@ -10,11 +10,11 @@
 	"packageManager": "pnpm@10.24.0",
 	"scripts": {
 		"start": "node src/main.ts",
-		"bootstrap": "pnpm install && pnpm --dir web install && pnpm --dir sprite/openui install && pnpm --dir mail install && pnpm --dir sites install",
+		"bootstrap": "pnpm install && pnpm --dir web install && pnpm --dir sprite/openui install && pnpm --dir mail install && pnpm --dir sites install && pnpm --dir observe install",
 		"check": "tsc --noEmit",
 		"lint": "biome check . && oxlint --deny-warnings && shellcheck --severity=warning sprite/*.sh",
 		"format": "biome check --write .",
-		"ci": "pnpm lint && pnpm check && pnpm --dir web check && pnpm --dir web build && pnpm --dir sprite/openui check && pnpm --dir sprite/openui build && pnpm --dir mail check && pnpm --dir sites check"
+		"ci": "pnpm lint && pnpm check && pnpm --dir web check && pnpm --dir web build && pnpm --dir sprite/openui check && pnpm --dir sprite/openui build && pnpm --dir mail check && pnpm --dir sites check && pnpm --dir observe check && pnpm --dir observe build"
 	},
 	"dependencies": {
 		"@earendil-works/chord": "1.7.0",

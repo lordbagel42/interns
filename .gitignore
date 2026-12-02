@@ -11,4 +11,4 @@ sites/.wrangler/
 sites/.dev.vars
 mail/.dev.vars
 collector/otelcol-contrib
-observe/openobserve
+observe/dist/
