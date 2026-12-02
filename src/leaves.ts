@@ -40,7 +40,6 @@ export const makeLeaves = (hr: {
 								)
 								.pipe(Effect.ignore),
 						);
-						yield* office.resetDesk(desk.name, desk.golden);
 						yield* office.move(intern.conversationId, desk.name);
 						yield* interns.update(intern.number, { status: "working", sprite: desk.name });
 						yield* slack

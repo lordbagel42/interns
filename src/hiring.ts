@@ -103,20 +103,17 @@ export const makeHiring = (hr: {
 					doing("Picking a name and a personality, and finding a free desk…").pipe(
 						Effect.andThen(cast(task, lines, number)),
 					),
-					Effect.gen(function* () {
-						const desk = yield* claimDesk(
-							number,
-							doing("No desk is free yet (all taken, or still being set up). The new intern is waiting for one…"),
-						);
-						yield* doing(
-							`Wiping ${desk.name} back to a fresh computer, and checking what HR remembers about ${requester}…`,
-						);
-						const [, remembered] = yield* Effect.all(
-							[office.resetDesk(desk.name, desk.golden), recollection(requester, handle, task)],
-							{ concurrency: "unbounded" },
-						);
-						return [desk, remembered] as const;
-					}),
+					// claimDesk wipes the desk back to a fresh computer, the slow part, while HR checks what it remembers.
+					Effect.all(
+						[
+							claimDesk(
+								number,
+								doing("No desk is free yet (all taken, or still being set up). The new intern is waiting for one…"),
+							),
+							recollection(requester, handle, task),
+						],
+						{ concurrency: "unbounded" },
+					),
 				],
 				{ concurrency: "unbounded" },
 			);
@@ -302,7 +299,6 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 					former.number,
 					slack.post(event.channel, threadTs, "Every desk is taken. Waiting for one to free up.").pipe(Effect.ignore),
 				);
-				yield* office.resetDesk(fresh.name, fresh.golden);
 				yield* office.move(former.conversationId, fresh.name);
 				sprite = fresh.name;
 			}

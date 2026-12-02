@@ -1,7 +1,7 @@
-import { Effect, Semaphore } from "effect";
+import { Effect, Result, Semaphore } from "effect";
 import { AppConfig } from "./config.ts";
 import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
-import { Office } from "./office.ts";
+import { Office, type OfficeError } from "./office.ts";
 import { badge } from "./persona.ts";
 import { Slack } from "./slack.ts";
 
@@ -32,12 +32,21 @@ export const makeDesks = Effect.gen(function* () {
 		});
 
 	/**
-	 * Takes a desk for intern `number`: an empty one, or else the one whose occupant was fired longest ago, who retires
-	 * and loses their files. Never someone who is working. Waits while every desk is busy or still being set up, and
-	 * runs `onWait` once if it has to.
+	 * Desks whose wipe just failed, until when HR skips them: a Sprite can wedge on Fly's side, and then every call to
+	 * it fails with a 502 after about 40 seconds, so each hire sent there would fail too.
+	 */
+	const unreachable = new Map<string, number>();
+
+	/**
+	 * Takes a desk for intern `number` and wipes it back to its golden checkpoint: an empty one, or else the one whose
+	 * occupant was fired longest ago, who retires and loses their files. Never someone who is working. Waits while every
+	 * desk is busy or still being set up, and runs `onWait` once if it has to. When a wipe fails, it sets that desk
+	 * aside for a while and takes another; it fails only when no other desk is left to try.
 	 */
 	const claimDesk = Effect.fn("Hr.claimDesk")(function* (number: number, onWait: Effect.Effect<void>) {
 		let waited = false;
+		const tried = new Set<string>();
+		let failed: OfficeError | undefined;
 		while (true) {
 			const claimed = yield* deskLock.withPermits(1)(
 				Effect.gen(function* () {
@@ -48,7 +57,13 @@ export const makeDesks = Effect.gen(function* () {
 					// A team shares one desk: it stays busy while anyone at it is still working. An intern on leave keeps
 					// no desk: the desk is free to take, and the intern's leave is in the database instead.
 					const busy = new Set(everyone.filter((i) => i.status === "working").map((i) => i.sprite));
-					const free = desks.filter((d) => !busy.has(d.name) && !refreshing.has(d.name) && d.outOfOrder === null);
+					const untried = desks.filter(
+						(d) => !busy.has(d.name) && !refreshing.has(d.name) && d.outOfOrder === null && !tried.has(d.name),
+					);
+					const healthy = untried.filter((d) => (unreachable.get(d.name) ?? 0) <= Date.now());
+					// Set-aside desks are a last resort before waiting, in case they came back; after a failed wipe, none.
+					const free = healthy.length > 0 || failed ? healthy : untried;
+					if (free.length === 0 && failed) return "give up" as const;
 					const pick =
 						free.find((d) => at(d) === undefined) ??
 						free.toSorted((x, y) => (at(x)?.firedAt ?? 0) - (at(y)?.firedAt ?? 0))[0];
@@ -69,11 +84,28 @@ export const makeDesks = Effect.gen(function* () {
 					return { desk: pick, evicted };
 				}),
 			);
+			if (claimed === "give up") return yield* Effect.fail(failed as OfficeError);
 			if (claimed) {
+				const { desk } = claimed;
 				// The evicted intern's demos lived on that desk; tell their thread before the desk is wiped.
 				if (claimed.evicted && claimed.evicted.status !== "on_leave")
-					yield* tellEvicted(claimed.evicted, claimed.desk.name, `went to Intern #${number.toLocaleString("en-US")}`);
-				return claimed.desk;
+					yield* tellEvicted(claimed.evicted, desk.name, `went to Intern #${number.toLocaleString("en-US")}`);
+				const wiped = yield* office.resetDesk(desk.name, desk.golden).pipe(Effect.result);
+				if (Result.isSuccess(wiped)) {
+					unreachable.delete(desk.name);
+					return desk;
+				}
+				failed = wiped.failure;
+				tried.add(desk.name);
+				unreachable.set(desk.name, Date.now() + 10 * 60_000);
+				yield* Effect.logWarning(`wiping ${desk.name} for #${number} failed, trying another desk: ${failed.message}`);
+				yield* deskLock.withPermits(1)(
+					Effect.gen(function* () {
+						const now = (yield* interns.desks).find((d) => d.name === desk.name);
+						if (now?.occupant === number) yield* interns.saveDesk({ ...now, occupant: null });
+					}),
+				);
+				continue;
 			}
 			if (!waited) yield* onWait;
 			waited = true;
