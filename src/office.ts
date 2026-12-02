@@ -185,6 +185,9 @@ const DIAGNOSE = `echo "setup finished: $(test -f /home/sprite/.intern-ready && 
 uptime; df -h / | tail -1; free -m | sed -n 2p
 echo "--- /tmp/provision.log, last 20 lines"; tail -n 20 /tmp/provision.log 2>&1; true`;
 
+/** Tool-call markup the model wrote out as text instead of making the call. */
+const LEAKED_CALL = /<\/?(arg_key|arg_value|tool_call)>/;
+
 export type RunOutcome = {
 	readonly ok: boolean;
 	/** The intern's last words to the model's user, when it never called hand_in. */
@@ -566,22 +569,44 @@ for (const [n, t] of Object.entries(JSON.parse(fs.readFileSync(0, "utf8")))) {
 						// turn before HR is waiting for replies, and that turn's say and other HR tools still need it. HR
 						// drops it with stopWatches when it fires the intern.
 						desks.set(conversationId, desk);
-						const settled = yield* op("work", async () => {
+						const answers = op("entries", () => c.entries({}, 30, undefined, context)).pipe(
+							Effect.map((page) =>
+								page.items
+									.filter(AssistantEntry.is)
+									.map((e) =>
+										((e.model?.[0] as AssistantMessage | undefined)?.content ?? [])
+											.map((p) => (p.type === "text" ? p.text : ""))
+											.join("")
+											.trim(),
+									)
+									.filter((t) => t.length > 0),
+							),
+						);
+						let settled = yield* op("work", async () => {
 							if (input !== undefined)
 								return (await c.submit({ type: "input", content: input }, context)).wait(context);
 							await c.waitForIdle(context);
 							return { status: "done" as const };
 						});
-						const page = yield* op("entries", () => c.entries({}, 30, undefined, context));
-						const lastAnswer = page.items
-							.filter(AssistantEntry.is)
-							.map((e) =>
-								((e.model?.[0] as AssistantMessage | undefined)?.content ?? [])
-									.map((p) => (p.type === "text" ? p.text : ""))
-									.join("")
-									.trim(),
-							)
-							.find((t) => t.length > 0);
+						// The model sometimes writes a tool call out as text ("say</arg_value><arg_key>…") and ends its turn,
+						// which would leave the requester with nothing. Send it back to make the call properly, twice at most.
+						for (let retry = 0; retry < 2 && settled.status === "done"; retry++) {
+							const last = (yield* answers)[0];
+							if (!last || !LEAKED_CALL.test(last)) break;
+							settled = yield* op("work", async () =>
+								(
+									await c.submit(
+										{
+											type: "input",
+											content:
+												"(HR: your last turn wrote a tool call out as text instead of calling the tool, so nothing happened and nobody saw it. Make that call again as a real tool call.)",
+										},
+										context,
+									)
+								).wait(context),
+							);
+						}
+						const lastAnswer = (yield* answers).find((t) => !LEAKED_CALL.test(t));
 						return {
 							ok: settled.status === "done",
 							lastAnswer,
