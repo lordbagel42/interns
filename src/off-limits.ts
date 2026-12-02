@@ -1,7 +1,10 @@
 import { WebClient, type WebClientOptions } from "@slack/web-api";
 
-/** Channels Intern HR never touches: any whose name says "announce" (#announcements, #hq-announce, …). */
-const OFF_LIMITS = /announce/i;
+/**
+ * Channels Intern HR never touches: any whose name says "announce", "bulletin" or "construct" (#announcements,
+ * #hq-announce, #bulletin-board, #construction, …).
+ */
+const OFF_LIMITS = /announce|bulletin|construct/i;
 
 /** Reads that only find out what a channel is called, which the guard itself needs. */
 const ALLOWED = new Set(["conversations.info"]);
@@ -107,7 +110,9 @@ export class GuardedWebClient extends WebClient {
 		if (!ALLOWED.has(method)) {
 			for (const c of channels)
 				if (await offLimits(this, c.trim()))
-					throw new Error(`${c} is an announcement channel. Intern HR does not touch announcement channels.`);
+					throw new Error(
+						`${c} is off limits. Intern HR does not touch channels with announce, bulletin or construct in the name.`,
+					);
 		}
 		// A reply in a DM thread answers someone who wrote to HR (a hire by DM, an intern hired there), so only a new DM is refused.
 		if (SENDS.has(method) && !o.thread_ts)

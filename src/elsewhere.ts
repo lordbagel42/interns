@@ -42,6 +42,8 @@ export const makeElsewhere = Effect.gen(function* () {
 		}).pipe(Effect.catch((e) => Effect.succeed(`Slack did not delete it: ${e.message}`)));
 	/** Messages each intern posted outside their thread this process, to keep one from spamming the workspace. */
 	const sentElsewhere = new Map<number, number>();
+	/** The person in each DM an intern opened, by the DM's D… ID. */
+	const dmWith = new Map<string, string>();
 	/** The message tool: posts where `to` points, as the intern, and remembers it so replies come back. */
 	const postElsewhere = (intern: Intern, to: string, text: string) =>
 		Effect.gen(function* () {
@@ -49,7 +51,8 @@ export const makeElsewhere = Effect.gen(function* () {
 			if (sent >= 40) return "You have posted 40 messages outside your thread already. Stop and use say.";
 			const link = /archives\/([A-Z0-9]+)(?:\/p(\d{10})(\d{6}))?(?:.*[?&]thread_ts=(\d+\.\d+))?/.exec(to);
 			const id =
-				/^<?[@#]?([CGDU][A-Z0-9]{8,})(?:\|[^>]*)?>?$/.exec(to.trim())?.[1] ?? /\/team\/(U[A-Z0-9]{8,})/.exec(to)?.[1];
+				/^<?[@#]?([CGDU][A-Z0-9]{8,})(?:\|[^>]*)?>?$/.exec(to.trim())?.[1] ??
+				/\/(?:team|channels)\/([CGU][A-Z0-9]{8,})/.exec(to)?.[1];
 			let channel: string | undefined;
 			let threadTs: string | undefined;
 			if (link) {
@@ -57,6 +60,8 @@ export const makeElsewhere = Effect.gen(function* () {
 				threadTs = link[4] ?? (link[2] ? `${link[2]}.${link[3]}` : undefined);
 			} else if (id) channel = id;
 			else channel = yield* slack.findUser(to);
+			// An org-wide install can't post to a DM by its D… ID, only by the person's user ID.
+			channel = (channel && dmWith.get(channel)) ?? channel;
 			if (!channel)
 				return `HR doesn't know anyone called "${to}". Use their Slack user ID (U…), which users.info or a mention in a thread shows, or a Slack link.`;
 			if (channel === intern.channel && threadTs === intern.threadTs) return "That is your own thread. Use say.";
@@ -65,6 +70,7 @@ export const makeElsewhere = Effect.gen(function* () {
 			remember(intern, where.channel, where.ts);
 			elsewhere.set(`${where.channel}:${threadTs ?? where.ts}`, intern.number);
 			if (where.channel.startsWith("D")) elsewhere.set(`${where.channel}:dm`, intern.number);
+			if (where.channel.startsWith("D") && channel.startsWith("U")) dmWith.set(where.channel, channel);
 			yield* Effect.logInfo(`${badge(personaOf(intern))} posted in ${where.channel}:${threadTs ?? where.ts}`);
 			const url = yield* slack.permalink(where.channel, where.ts);
 			return `Posted${url ? `: ${url}` : ""}. Replies there reach you; answer them with message and this link.`;

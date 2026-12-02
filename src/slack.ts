@@ -144,7 +144,7 @@ export class Slack extends Context.Service<
 		readonly workspaceUrl: string;
 		/** Where the interns work: ORG_NAME, or the Slack workspace's name. */
 		readonly orgName: string;
-		/** Whether HR keeps out of this channel entirely: its name says "announce". */
+		/** Whether HR keeps out of this channel entirely: its name says "announce", "bulletin" or "construct". */
 		offLimits(channel: string): Effect.Effect<boolean>;
 		/**
 		 * Makes sure HR is a member of a public channel it got a message from. Slack sends the mention that invites HR to a
@@ -709,7 +709,14 @@ export class Slack extends Context.Service<
 						const sent = LISTS.has(method)
 							? { ...args, types: "public_channel" }
 							: POSTS.has(method)
-								? { ...Object.fromEntries(Object.entries(args).filter(([k]) => k !== "icon_emoji")), ...as(persona) }
+								? {
+										...Object.fromEntries(Object.entries(args).filter(([k]) => k !== "icon_emoji")),
+										// A broadcast posts as Intern HR, like the message tool's, or Slack drops the ping.
+										...(typeof args.text === "string" && broadcast(args.text)
+											? { text: `*${badge(persona)}:* ${args.text}` }
+											: {}),
+										...sender(persona, typeof args.text === "string" ? args.text : ""),
+									}
 								: EDITS.has(method)
 									? Object.fromEntries(Object.entries(args).filter(([k]) => k !== "thread_ts"))
 									: args;
