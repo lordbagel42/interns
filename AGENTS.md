@@ -12,14 +12,10 @@
 
 ## Telemetry
 
-- `src/telemetry.ts` starts OpenTelemetry for the front desk. It sends traces, metrics and logs to Axiom over OTLP. Without `AXIOM_TOKEN` it does nothing.
-- Set these Fly secrets to turn it on:
-  - `AXIOM_TOKEN`: an Axiom API token with permission to ingest into the datasets.
-  - `AXIOM_DATASET`: the dataset for traces. Default: `intern`.
-  - `AXIOM_METRICS_DATASET`: the dataset for metrics. Default: `<AXIOM_DATASET>-metrics`. It must be a metrics dataset in Axiom.
-  - `AXIOM_LOGS_DATASET`: the dataset for logs. Default: `<AXIOM_DATASET>-logs`.
-- The automatic instrumentation makes spans for HTTP, fetch, DNS and the other Node modules. The code makes spans for Slack calls, model calls, Claude calls and every intern tool call.
-- Use `withSpan` or `traced` for new work, and `count` or `observe` for new numbers. Do not add a SIGTERM handler: `main.ts` stops the SDK as the last finalizer, after the drain.
+- `src/telemetry.ts` starts OpenTelemetry for the front desk: traces, metrics and logs over OTLP/HTTP. It sends to `OTEL_EXPORTER_OTLP_ENDPOINT` with `OTEL_EXPORTER_OTLP_HEADERS`, or to Axiom when `AXIOM_TOKEN` is set (`AXIOM_DATASET`, `AXIOM_METRICS_DATASET`, `AXIOM_LOGS_DATASET`). With neither it does nothing.
+- Upstream's front desk sends to the collector in `collector/`, an Amp Box deployment; `collector/AGENTS.md` says where its data is and how its error desk reports new errors to the Amp thread that fixes them.
+- The automatic instrumentation makes spans for HTTP, fetch, DNS and the other Node modules, and metrics for the event loop, the heap and the machine. Every Effect log also leaves as a log record in the span it was written in, so `Effect.logError` with its cause is how an error reaches the collector. The code makes spans for Slack calls, model calls, Claude calls, every intern tool call and every `Effect.fn`.
+- Use `Effect.fn("Name")`, `withSpan` or `traced` for new work, and `count` or `observe` for new numbers. Do not add a SIGTERM handler: `main.ts` stops the SDK as the last finalizer, after the drain.
 
 ## Testing on desks
 

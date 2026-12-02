@@ -1,6 +1,5 @@
 import "./telemetry.ts";
 import { createServer } from "node:http";
-import { OtelTracer } from "@effect/opentelemetry";
 import { NodeHttpServer, NodeRuntime } from "@effect/platform-node";
 import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
@@ -15,7 +14,7 @@ import { Mailroom } from "./mailroom.ts";
 import { Memory } from "./memory.ts";
 import { Office } from "./office.ts";
 import { Slack } from "./slack.ts";
-import { shutdownTelemetry } from "./telemetry.ts";
+import { EffectTelemetry, shutdownTelemetry } from "./telemetry.ts";
 
 const Base = Mailroom.layer.pipe(
 	Layer.provideMerge(Layer.mergeAll(Interns.layer, Slack.layer, Office.layer, Memory.layer, Github.layer)),
@@ -45,7 +44,7 @@ const Telemetry = Layer.effectDiscard(Effect.addFinalizer(() => Effect.promise(s
 Layer.unwrap(Server).pipe(
 	Layer.merge(Recover),
 	Layer.provide(App),
-	Layer.provide(OtelTracer.layerGlobal),
+	Layer.provide(EffectTelemetry),
 	Layer.provide(Telemetry),
 	Layer.launch,
 	NodeRuntime.runMain,

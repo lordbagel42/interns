@@ -208,6 +208,7 @@ All are optional. Add the line to `.env` and run `fly secrets import --app APP <
 - `GITHUB_TOKEN`: a read-only GitHub token that HR polls with when interns wait for comments on public repositories. Without it, HR polls through the desk's Sprites GitHub connector instead, so it is only needed when that connector isn't set up.
 - `LITESTREAM_ACCESS_KEY_ID`, `LITESTREAM_SECRET_ACCESS_KEY`, `R2_ACCOUNT_ID`: backups of both databases to a Cloudflare R2 bucket named `intern-front-desk-backups` in the person's own Cloudflare account. Set all three in one import, because the first one alone switches backups on, then check `fly logs --app APP` for Litestream errors. Without them the volume is the only copy.
 - `HONCHO_API_KEY`: HR remembers people and earlier internships through Honcho.
+- `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`: send the front desk's traces, metrics and logs to an OpenTelemetry Collector or any other OTLP/HTTP endpoint, such as `https://collector.example.com` and `Authorization=Bearer TOKEN`. `AXIOM_TOKEN` sends them to Axiom instead. Without either, nothing is sent.
 
 Email addresses for interns (`mail/`) and permanent sites (`sites/`) are Cloudflare Workers that still name the upstream's domains. They stay off unless `MAIL_SECRET` or `SITES_SECRET` is set; leave both unset for now.
 

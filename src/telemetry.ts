@@ -1,7 +1,17 @@
-import { type Attributes, context, metrics, type Span, SpanStatusCode, trace } from "@opentelemetry/api";
+import { OtelLogger, OtelTracer } from "@effect/opentelemetry";
+import {
+	type Attributes,
+	context,
+	logs,
+	metrics,
+	SeverityNumber,
+	type Span,
+	SpanStatusCode,
+	trace,
+} from "@opentelemetry/api";
 import { getNodeAutoInstrumentations } from "@opentelemetry/auto-instrumentations-node";
 import { startNodeSdk } from "@opentelemetry/sdk-node";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 
 /**
  * OpenTelemetry for the front desk: traces, metrics and logs for everything that happens.
@@ -9,15 +19,14 @@ import { Effect } from "effect";
  * instrumentation for HTTP, fetch and the other Node modules is in place first. main.ts
  * imports it on its first line.
  *
- * Axiom receives the data over OTLP when AXIOM_TOKEN is set: AXIOM_DATASET for traces, and
- * AXIOM_METRICS_DATASET and AXIOM_LOGS_DATASET for the other two, since Axiom keeps them apart. Without the token the SDK
- * stays off, and every span and metric below becomes a no-op.
+ * Any OTLP/HTTP endpoint receives the data when OTEL_EXPORTER_OTLP_ENDPOINT is set, such as an OpenTelemetry
+ * Collector, with OTEL_EXPORTER_OTLP_HEADERS for its credentials. Axiom receives it when AXIOM_TOKEN is set instead:
+ * AXIOM_DATASET for traces, and AXIOM_METRICS_DATASET and AXIOM_LOGS_DATASET for the other two, since Axiom keeps them
+ * apart. Without either the SDK stays off, and every span, metric and log record below becomes a no-op.
  */
 const SERVICE = "intern-front-desk";
 const AXIOM_URL = "https://api.axiom.co";
 const DEFAULT_DATASET = "intern";
-
-export const telemetryOn = (): boolean => Boolean(process.env.AXIOM_TOKEN);
 
 /** Axiom reads the token and the dataset from these headers on every OTLP request. */
 const useAxiom = () => {
@@ -33,6 +42,12 @@ const useAxiom = () => {
 	// Each signal reads its own headers first; without these, metrics and logs land in the traces dataset.
 	process.env.OTEL_EXPORTER_OTLP_METRICS_HEADERS ??= headers(metrics);
 	process.env.OTEL_EXPORTER_OTLP_LOGS_HEADERS ??= headers(logs);
+	return true;
+};
+
+/** On when an OTLP endpoint is set, directly or through AXIOM_TOKEN; the three signals then all go there. */
+const useOtlp = () => {
+	if (!useAxiom() && !process.env.OTEL_EXPORTER_OTLP_ENDPOINT) return false;
 	process.env.OTEL_TRACES_EXPORTER ??= "otlp";
 	process.env.OTEL_METRICS_EXPORTER ??= "otlp";
 	process.env.OTEL_LOGS_EXPORTER ??= "otlp";
@@ -45,7 +60,7 @@ const quiet = new Set(["/healthz"]);
 type Telemetry = ReturnType<typeof startNodeSdk>;
 
 const start = (): Telemetry | undefined => {
-	if (!useAxiom()) return undefined;
+	if (!useOtlp()) return undefined;
 	process.env.OTEL_SERVICE_NAME ??= SERVICE;
 	process.env.OTEL_RESOURCE_ATTRIBUTES ??= `service.version=${process.env.FLY_IMAGE_REF ?? "dev"}`;
 	process.env.OTEL_NODE_RESOURCE_DETECTORS ??= "host,process,service";
@@ -57,6 +72,8 @@ const start = (): Telemetry | undefined => {
 			getNodeAutoInstrumentations({
 				// The file system instrumentation makes one span for every read, and HR reads many files.
 				"@opentelemetry/instrumentation-fs": { enabled: false },
+				// The machine's CPU, memory and network, next to the process's own event loop and heap.
+				"@opentelemetry/instrumentation-host-metrics": { enabled: true },
 				"@opentelemetry/instrumentation-http": {
 					ignoreIncomingRequestHook: (request) => quiet.has(request.url ?? ""),
 				},
@@ -66,6 +83,37 @@ const start = (): Telemetry | undefined => {
 };
 
 const sdk = start();
+
+/**
+ * A crash leaves as an error log record before Node prints it and exits. The monitor only watches: Node still exits as
+ * it would without it. The SDK gets no time to send it, so the record leaves only when the batch happens to be flushing.
+ */
+process.on("uncaughtExceptionMonitor", (error, origin) => {
+	const e = error instanceof Error ? error : new Error(String(error));
+	logs.getLogger(SERVICE).emit({
+		severityNumber: SeverityNumber.FATAL,
+		severityText: "FATAL",
+		body: `${origin}: ${e.message}`,
+		attributes: { "exception.type": e.name, "exception.message": e.message, "exception.stacktrace": e.stack ?? "" },
+	});
+});
+
+/**
+ * Effect's tracer and logger, backed by the SDK above: Effect spans nest with the automatic instrumentation's, and every
+ * Effect log (Effect.logInfo, logWarning, logError with its cause) also leaves as an OpenTelemetry log record with the
+ * trace and span it was written in. Console output is unchanged.
+ */
+export const EffectTelemetry = Layer.mergeAll(
+	OtelTracer.layerGlobal,
+	OtelLogger.layer({}).pipe(
+		Layer.provide(
+			Layer.sync(
+				OtelLogger.OtelLoggerProvider,
+				() => logs.getLoggerProvider() as OtelLogger.OtelLoggerProvider["Service"],
+			),
+		),
+	),
+);
 
 const tracer = trace.getTracer(SERVICE);
 const meter = metrics.getMeter(SERVICE);

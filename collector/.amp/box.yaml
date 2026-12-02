@@ -1,0 +1,15 @@
+# The OpenTelemetry Collector the front desk sends its traces, metrics and logs to. See collector/AGENTS.md.
+build: >-
+  curl -fsSL https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.166.0/otelcol-contrib_0.166.0_linux_amd64.tar.gz
+  | tar xz otelcol-contrib
+source: false
+artifacts: [otelcol-contrib, config.yaml, errors.ts, AGENTS.md]
+services:
+  collector:
+    command: sh -c 'mkdir -p "$AMP_DEPLOYMENT_DATA_DIRECTORY/otel" && exec ./otelcol-contrib --config config.yaml'
+    env:
+      ERRORS_PORT: "14318"
+  errors:
+    command: node errors.ts
+    env:
+      ERRORS_PORT: "14318"
