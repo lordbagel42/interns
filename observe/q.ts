@@ -129,7 +129,7 @@ const trace = async (id: string) => {
 						k,
 					),
 			)
-			.map(([k, v]) => `${k}=${typeof v === "string" ? v.slice(0, 120) : v}`)
+			.map(([k, v]) => `${k}=${typeof v === "string" ? v.replace(/\s+/g, " ").slice(0, 120) : v}`)
 			.join(" ");
 	const walk = (parent: string, depth: number) => {
 		for (const s of children.get(parent) ?? []) {
