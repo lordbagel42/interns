@@ -26,7 +26,7 @@ import { Memory } from "./memory.ts";
 import { type HandIn, Office, type OfficeError, type RunOutcome, type Desk as Tools } from "./office.ts";
 import { makeOnboarding } from "./onboarding.ts";
 import { badge } from "./persona.ts";
-import { planBlocks, watchLink } from "./progress.ts";
+import { lingerNotice, planBlocks, watchLink } from "./progress.ts";
 import { makeQuickReply } from "./quick-reply.ts";
 import { onShiftClock, SHIFT, SHIFT_MS } from "./shift-clock.ts";
 import { callsHR, ignoredByRfc, isStop, type MessageEvent, Slack } from "./slack.ts";
@@ -447,7 +447,12 @@ export class Hr extends Context.Service<
 					const halted = stopped.delete(intern.number);
 					// A team lead stays around like a rehire: replies go through them, and they can call their team back.
 					const leads = (yield* matesOf(intern)).length > 0;
-					if (!halted && ((intern.rehires === 0 && !leads) || !work || laidOff.has(intern.number))) break;
+					// A teammate (even one called back from an old team) hands in to their lead and leaves; only the lead lingers.
+					if (
+						!halted &&
+						(((intern.rehires === 0 || isTeammate(intern)) && !leads) || !work || laidOff.has(intern.number))
+					)
+						break;
 					// A restart rejoin of an intern who handed in before it was lingering then: it picks the linger back up
 					// without posting their result or the notice again.
 					const lingeredBefore =
@@ -487,11 +492,7 @@ export class Hr extends Context.Service<
 							.pipe(Effect.ignore);
 					else if (!followUp && !lingeredBefore)
 						yield* slack
-							.post(
-								intern.channel,
-								intern.threadTs,
-								`:hourglass_flowing_sand: ${p.name} is sticking around for ${LINGER} in case you need anything else. Reply in this thread.`,
-							)
+							.postBlocks(intern.channel, intern.threadTs, ...lingerNotice(p.name, LINGER))
 							.pipe(Effect.ignore);
 					// A lead waits for teammates still working, then lingers the usual time.
 					const reply = yield* Effect.gen(function* () {

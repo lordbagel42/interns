@@ -47,3 +47,10 @@ export const planBlocks = (
 	if (tasks.length === 0) tasks.push({ task_id: "t0", title: "Answered without running anything", status: "complete" });
 	return [{ type: "plan", title, tasks: tasks.slice(-50) }, watch] as unknown as ReadonlyArray<KnownBlock>;
 };
+
+/** The "sticking around" note, as small grey print rather than a full message: text and blocks for postBlocks. */
+export const lingerNotice = (name: string, linger: string) => {
+	const text = `:hourglass_flowing_sand: ${name} is around for ${linger} more. Reply here to keep going.`;
+	const blocks: KnownBlock[] = [{ type: "context", elements: [{ type: "mrkdwn", text }] }];
+	return [text, blocks] as const;
+};
