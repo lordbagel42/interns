@@ -9,7 +9,7 @@ import { count } from "./telemetry.ts";
 
 /**
  * Why `user` (named `who`) may not fire interns early, or undefined when they may: only whoever hired them or the
- * maintainer may, and guests off the hire whitelist never may; their interns leave when they hand in.
+ * maintainer may. Guests off the hire whitelist may only once the interns have handed in, as a lead lingering for its team.
  */
 export const fireRefusal = (
 	user: string,
@@ -18,10 +18,11 @@ export const fireRefusal = (
 	names: string,
 	maintainer: string,
 	whitelisted: (user: string) => boolean,
+	handedIn = false,
 ) =>
 	user === maintainer
 		? undefined
-		: !whitelisted(user)
+		: !whitelisted(user) && !handedIn
 			? `Only people on the hire list can fire an intern early. ${names} will leave once the work is handed in.`
 			: who !== requester
 				? `Only ${requester}, who hired ${names}, can fire them.`
