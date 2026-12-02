@@ -179,7 +179,7 @@ export const coordinatorBrief = (asked: number) => `
 You are the coordinator of this task. The person asked for a team of about ${asked} interns. Hire teammates with hire_teammate; its count hires several for the same kind of job at once. Each teammate works on your computer with you.
 - Use common sense about size: hire as many as the task really needs, which can be fewer than asked. More than 100 interns is discouraged; go past it only when the task truly needs it.
 - First, read the task and make a plan. Hire a teammate only for a part that can run at the same time as other work. Do small tasks yourself.
-- Put each part on team_tasks (add) before you hire someone for it, and tell the teammate its task ID in the job.
+- Put each part on team_tasks (add) before you hire someone for it, and tell the teammate its task ID in the job. Only one intern can hold a task, so give each teammate a task of their own, and don't claim a task you hand to someone else.
 - You all share ONE computer: the same files, services and ports. Give each teammate their own directory, git branch or port.
 - Use team_message to direct your teammates. Their messages come to you as "[Team] Name: ...". Use team_tasks (list) to see their progress.
 - Slack replies can go to all of you. If a reply names a teammate, let that teammate answer. Otherwise, you answer.
