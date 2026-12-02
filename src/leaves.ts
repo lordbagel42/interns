@@ -51,8 +51,9 @@ export const makeLeaves = (hr: {
 							)
 							.pipe(Effect.ignore);
 						const input = [
-							`HR: your leave is over. The event you waited for happened: ${trigger.text}.`,
-							from ? `What came with it:\n${from}` : "",
+							from
+								? `HR: someone replied before your leave ended (${trigger.text}), so HR woke you early.\n${from}`
+								: `HR: your leave is over. The event you waited for happened: ${trigger.text}.`,
 							`This is the task you left for yourself:\n${leave.task}`,
 							`Your desk went back to the pool while you were away and may have been wiped, so anything you left in the files is gone. You have a clean computer now. Do the task now, then call hand_in.`,
 						]
