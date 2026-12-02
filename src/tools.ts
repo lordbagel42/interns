@@ -150,7 +150,7 @@ export const internTools = (office: {
 		parameters: obj({
 			result: str({
 				description:
-					"The deliverable, in Slack mrkdwn, written in ASD-STE100 Simplified Technical English unless someone asked for another style. Correct and useful; under ~2500 characters. HR posts it in the thread as your message: never empty. If say or your text already answered them, give one line on what you did instead of restating it.",
+					"The deliverable, in Slack mrkdwn, written in ASD-STE100 Simplified Technical English unless someone asked for another style. Correct and useful; under ~2500 characters. HR posts it in the thread as your message: never empty. If say or your text already answered them, give one line on what you did instead of restating it. After a follow-up reply woke you, HR posts result only if you said nothing in the thread meanwhile, so put the full answer in say then.",
 			}),
 			mood: oneOf(["smug", "fine", "panicking", "failed"], {
 				description: "smug if it was easy, fine if normal, panicking if it was hard, failed if you could not do it",
