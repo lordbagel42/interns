@@ -755,7 +755,7 @@ export class Slack extends Context.Service<
 							onNone: () => {
 								if (!actionToken)
 									throw new Error(
-										"Slack lets Intern HR search only right after someone mentions @Intern HR or DMs it, and nobody has in this thread yet. Ask someone in the thread to mention @Intern HR, then search again.",
+										"Slack lets Intern HR search only right after someone mentions @Intern HR or DMs it, and nobody has in this thread yet. Ask someone in the thread to mention @Intern HR, then search again. You don't need search to read a thread: slack_api conversations.replies reads yours or any public one, and slack_file opens its attachments.",
 									);
 								return web.apiCall("assistant.search.context", { ...args, action_token: actionToken });
 							},
