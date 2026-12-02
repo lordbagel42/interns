@@ -138,7 +138,7 @@ export class Slack extends Context.Service<
 		readonly workspaceUrl: string;
 		/** Where the interns work: ORG_NAME, or the Slack workspace's name. */
 		readonly orgName: string;
-		/** Whether HR keeps out of this channel entirely: its name says "announce". */
+		/** Whether HR keeps out of this channel entirely: its name says "announce", "bulletin" or "construct". */
 		offLimits(channel: string): Effect.Effect<boolean>;
 		/**
 		 * Makes sure HR is a member of a public channel it got a message from. Slack sends the mention that invites HR to a

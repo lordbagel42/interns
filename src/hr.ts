@@ -537,8 +537,8 @@ export class Hr extends Context.Service<
 					Effect.logInfo(`message ${event.channel}:${event.ts} from ${user}: ${why}`).pipe(
 						Effect.andThen(interns.noteEvent(`${event.channel}:${event.ts}`, why)),
 					);
-				// Announcement channels are off limits: no hires, no replies, nothing.
-				if (yield* slack.offLimits(event.channel)) return yield* decide("announcement channel: off limits");
+				// Channels with a banned name (announce, bulletin, construct) are off limits: no hires, no replies, nothing.
+				if (yield* slack.offLimits(event.channel)) return yield* decide("banned channel name");
 				// A mention in a channel HR is not in yet (Slack invites the app that way) must join first: reading the message
 				// back and posting the welcome need the membership, or the request gets no intern.
 				yield* slack.join(event.channel);
