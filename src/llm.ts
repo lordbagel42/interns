@@ -114,8 +114,9 @@ export class Llm extends Context.Service<
 								signal,
 								body: JSON.stringify({
 									model: llmModel,
-									// Nexus may route to a reasoning model, whose thinking counts against this limit too.
-									max_tokens: long ? 16_384 : 800,
+									// Nexus routes to reasoning models, whose thinking counts against this limit too: a persona's
+									// thinking alone took up to 725 tokens, so 800 sometimes ended before the answer began.
+									max_tokens: long ? 16_384 : 4096,
 									response_format: { type: "json_object" },
 									// Prompts carry text clipped by UTF-16 length, which can split an emoji into a lone surrogate;
 									// Nexus answers a request with one 400 "Invalid request", so replace them.
