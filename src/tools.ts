@@ -165,6 +165,8 @@ export const internTools = (office: {
 			}),
 		}),
 		execute: async (args, api) => {
+			if (!args.result.trim())
+				return { output: [{ type: "text", text: "Your result is empty. Hand in again with what you did." }] };
 			(await deskOf(api.conversationId))?.handIn({
 				result: args.result,
 				mood: args.mood as Mood,
