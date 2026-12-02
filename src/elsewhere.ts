@@ -17,11 +17,18 @@ export const makeElsewhere = Effect.gen(function* () {
 		list.push(`${channel}:${ts}`);
 		posted.set(intern.number, list);
 	};
+	/** Remembers a message the intern posted with slack_api's chat.postMessage, so unsend can delete it too. */
+	const rememberPost = (intern: Intern, method: string) => (response: unknown) =>
+		Effect.sync(() => {
+			const { channel, ts } = (response ?? {}) as { channel?: unknown; ts?: unknown };
+			if (method === "chat.postMessage" && typeof channel === "string" && typeof ts === "string")
+				remember(intern, channel, ts);
+		});
 	/** The unsend tool: deletes one of the intern's own messages, by its Slack link or "last". */
 	const unsend = (intern: Intern, target: string) =>
 		Effect.gen(function* () {
 			const mine = posted.get(intern.number) ?? [];
-			const link = /archives\/([A-Z0-9]+)\/p(\d{10})(\d{6})/.exec(target);
+			const link = /archives\/([A-Z0-9]+)\/p(\d{10})\.?(\d{6})/.exec(target);
 			const key =
 				target.trim().toLowerCase() === "last" ? mine.at(-1) : link ? `${link[1]}:${link[2]}.${link[3]}` : undefined;
 			if (!key) return 'Give a Slack link to the message, or "last" for your most recent message.';
@@ -71,5 +78,5 @@ export const makeElsewhere = Effect.gen(function* () {
 			),
 		);
 
-	return { elsewhere, remember, unsend, postElsewhere };
+	return { elsewhere, remember, rememberPost, unsend, postElsewhere };
 });
