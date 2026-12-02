@@ -594,8 +594,7 @@ export class Hr extends Context.Service<
 				// then the reply triage below decides, and only a message for HR itself goes to the back office.
 				if (
 					event.thread_ts &&
-					backOffice.isAdmin(user) &&
-					(yield* backOffice.handles(event.channel, event.thread_ts)) &&
+					(yield* backOffice.handles(event)) &&
 					!(yield* interns.inThread(event.channel, event.thread_ts)).some((i) => i.status === "working") &&
 					(yield* slack.confirm(event))
 				) {

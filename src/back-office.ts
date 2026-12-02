@@ -74,8 +74,11 @@ export class BackOffice extends Context.Service<
 	{
 		/** The maintainer, or anyone in HR_ADMINS. */
 		isAdmin(user: string): boolean;
-		/** Whether the back office already answered in this thread, so an admin's next message there is for it too. */
-		handles(channel: string, threadTs: string): Effect.Effect<boolean>;
+		/**
+		 * Whether this is an admin's message for HR ("HR", capitals, or an @-mention) in a thread the back office already
+		 * answered, so it goes on to the back office. Admins talk to each other in these threads too.
+		 */
+		handles(event: MessageEvent): Effect.Effect<boolean>;
 		/** Does what a confirmed admin message asks and answers in its thread. */
 		handle(event: MessageEvent): Effect.Effect<void>;
 	}
@@ -195,7 +198,12 @@ export class BackOffice extends Context.Service<
 
 			return BackOffice.of({
 				isAdmin: (user) => user === maintainer || hrAdmins.includes(user),
-				handles: (channel, threadTs) => Effect.map(lookup(channel, threadTs), (id) => id !== undefined),
+				handles: (event) =>
+					event.thread_ts &&
+					(event.user === maintainer || hrAdmins.includes(event.user ?? "")) &&
+					(event.type === "app_mention" || /\bHR\b/.test(event.text ?? ""))
+						? Effect.map(lookup(event.channel, event.thread_ts), (id) => id !== undefined)
+						: Effect.succeed(false),
 				handle: Effect.fn("BackOffice.handle")(
 					function* (event: MessageEvent) {
 						const threadTs = event.thread_ts ?? event.ts;
