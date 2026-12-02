@@ -115,7 +115,7 @@ export class Hr extends Context.Service<
 			const desks = yield* makeDesks;
 			const { claimDesk, furnish } = desks;
 			const { board, teamwork, roster, matesOf } = yield* makeTeams;
-			const { elsewhere, remember, unsend, postElsewhere } = yield* makeElsewhere;
+			const { elsewhere, remember, rememberPost, unsend, postElsewhere } = yield* makeElsewhere;
 			const { report, bugreport, exitInterview } = yield* makeReporter(watchUrl, stints);
 			const { nextNumber, cast, onboard, onboardingFailed } = yield* makeOnboarding(watchUrl);
 			const { waitlist, letGo } = yield* makeWaitlist({ onShift, lingering, stints, dismiss });
@@ -316,9 +316,10 @@ export class Hr extends Context.Service<
 					handIn: (work) => Effect.runSync(Ref.set(handedIn, work)),
 					slack: (method, args) =>
 						Effect.runPromise(
-							slack
-								.api(method, args, p, intern.channel, intern.threadTs, intern.requester)
-								.pipe(Effect.mapError((e) => new Error(e.message))),
+							slack.api(method, args, p, intern.channel, intern.threadTs, intern.requester).pipe(
+								Effect.tap(rememberPost(intern, method)),
+								Effect.mapError((e) => new Error(e.message)),
+							),
 						),
 					searchSlack: (args) =>
 						Effect.runPromise(
