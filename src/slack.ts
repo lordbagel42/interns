@@ -264,8 +264,11 @@ export class Slack extends Context.Service<
 				// Interns name methods; an absolute URL there would send the token to that URL.
 				allowAbsoluteUrls: false,
 			};
-			const web = new GuardedWebClient(Redacted.value(slackToken), clientOptions);
-			const userWeb = Option.map(slackUserToken, (token) => new GuardedWebClient(Redacted.value(token), clientOptions));
+			const web = new GuardedWebClient(Redacted.value(slackToken), clientOptions, access.blockedDms);
+			const userWeb = Option.map(
+				slackUserToken,
+				(token) => new GuardedWebClient(Redacted.value(token), clientOptions, access.blockedDms),
+			);
 			const call = <A>(method: string, f: () => Promise<A>) =>
 				traced(
 					`slack.${method}`,

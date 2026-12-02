@@ -198,7 +198,7 @@ const sameToken = (header: string | undefined, token: Redacted.Redacted) => {
 
 const call = (name: unknown, args: Record<string, unknown>) =>
 	Effect.gen(function* () {
-		const { dataDir, spritesToken, slackToken } = yield* AppConfig;
+		const { dataDir, spritesToken, slackToken, access } = yield* AppConfig;
 		const { desks } = yield* Hr;
 		switch (name) {
 			case "run_on_front_desk": {
@@ -243,7 +243,9 @@ const call = (name: unknown, args: Record<string, unknown>) =>
 			case "slack_api": {
 				const method = yield* need(args.method, "method");
 				const body = typeof args.args === "object" && args.args !== null ? (args.args as Record<string, unknown>) : {};
-				const r = yield* attempt(() => new GuardedWebClient(Redacted.value(slackToken)).apiCall(method, body));
+				const r = yield* attempt(() =>
+					new GuardedWebClient(Redacted.value(slackToken), undefined, access.blockedDms).apiCall(method, body),
+				);
 				return JSON.stringify(r);
 			}
 			case "list_desks":
