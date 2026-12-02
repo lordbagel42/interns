@@ -1,5 +1,5 @@
 diff --git a/dist/extension.js b/dist/extension.js
-index d96df1a2e31012d459561a0650c7c057044e4a65..874e5600322fd3c0b4b903d24da3b8b856c16825 100644
+index d96df1a2e31012d459561a0650c7c057044e4a65..156163aaad7c0a6af2754ccdc99d3511eb683306 100644
 --- a/dist/extension.js
 +++ b/dist/extension.js
 @@ -27,7 +27,7 @@ async function drainLogs(stream, api) {
@@ -11,3 +11,25 @@ index d96df1a2e31012d459561a0650c7c057044e4a65..874e5600322fd3c0b4b903d24da3b8b8
  const checkpoint = defineTool({
      name: "sprite_checkpoint",
      description: "Save a checkpoint of the whole Sprite: its files, installed packages and services. Take one before risky changes; sprite_restore returns to it.",
+@@ -100,13 +100,19 @@ const service = defineTool({
+             case "create": {
+                 if (!args.cmd)
+                     throw new Error("sprite_service create needs cmd");
+-                await drainLogs(await sprite.createService(name, {
++                // The API's conflict message names REST endpoints the model cannot call; name this tool's actions instead.
++                const created = await sprite.createService(name, {
+                     cmd: args.cmd,
+                     ...(args.args === undefined ? {} : { args: args.args }),
+                     ...(args.dir === undefined ? {} : { dir: args.dir }),
+                     ...(args.env === undefined ? {} : { env: args.env }),
+                     ...(args.http_port === undefined ? {} : { httpPort: args.http_port }),
+-                }, "3s"), api);
++                }, "3s").catch((error) => {
++                    if (String(error?.message).startsWith("Service conflict"))
++                        throw new Error(`A service named ${name} already exists. Use sprite_service with action "restart" to restart it, or "delete" and then "create" to change its command, or pick another name.`);
++                    throw error;
++                });
++                await drainLogs(created, api);
+                 break;
+             }
+             case "start":

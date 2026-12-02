@@ -6,7 +6,7 @@ settings:
 
 patchedDependencies:
   '@flydotio/pi-durable-sprites@0.1.0':
-    hash: 86ad0d7d9f5f3988afcc3efd4f764ed06c637b0050595d9d1927d9b88f4519b7
+    hash: 2746b10afd522e8402a860bd6ab7b295171554901b0056b3f9d7968277fdf3cd
     path: patches/@flydotio__pi-durable-sprites@0.1.0.patch
 
 importers:
@@ -39,7 +39,7 @@ importers:
         version: 0.2.5
       '@flydotio/pi-durable-sprites':
         specifier: 0.1.0
-        version: 0.1.0(patch_hash=86ad0d7d9f5f3988afcc3efd4f764ed06c637b0050595d9d1927d9b88f4519b7)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.14.0)(ws@8.23.1)(zod@4.6.7)
+        version: 0.1.0(patch_hash=2746b10afd522e8402a860bd6ab7b295171554901b0056b3f9d7968277fdf3cd)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.14.0)(ws@8.23.1)(zod@4.6.7)
       '@honcho-ai/sdk':
         specifier: 2.9.0
         version: 2.9.0
@@ -2438,7 +2438,7 @@ snapshots:
 
   '@fly/sprites@0.2.5': {}
 
-  '@flydotio/pi-durable-sprites@0.1.0(patch_hash=86ad0d7d9f5f3988afcc3efd4f764ed06c637b0050595d9d1927d9b88f4519b7)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.14.0)(ws@8.23.1)(zod@4.6.7)':
+  '@flydotio/pi-durable-sprites@0.1.0(patch_hash=2746b10afd522e8402a860bd6ab7b295171554901b0056b3f9d7968277fdf3cd)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.14.0)(ws@8.23.1)(zod@4.6.7)':
     dependencies:
       '@earendil-works/pi-durable': 1.7.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.14.0)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-env': 1.1.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.14.0)(ws@8.23.1)(zod@4.6.7)
