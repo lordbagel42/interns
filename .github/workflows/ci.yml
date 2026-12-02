@@ -27,6 +27,9 @@ jobs:
       - run: pnpm --dir mail install --frozen-lockfile
       - run: pnpm --dir sites install --frozen-lockfile
       - run: pnpm run ci
+        env:
+          # The shellcheck package downloads its binary from GitHub's API; without a token it hits the rate limit (403).
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # The image Fly deploys; built but not pushed.
   docker:
