@@ -1,0 +1,9 @@
+{
+  "targets": {
+    "collector": {
+      "on": "raygen/toolbox",
+      "name": "otel",
+      "root": "collector"
+    }
+  }
+}

@@ -34,7 +34,7 @@ exporters:
     rotation: &rotation
       max_megabytes: 100
       max_days: 14
-      max_backups: 40
+      max_backups: 20
   file/metrics:
     path: ${env:AMP_DEPLOYMENT_DATA_DIRECTORY}/otel/metrics.jsonl
     rotation: *rotation

@@ -10,7 +10,7 @@ The OpenTelemetry Collector that the front desk sends its traces, metrics and lo
 
 Everything is under `$AMP_DEPLOYMENT_DATA_DIRECTORY`:
 
-- `otel/traces.jsonl`, `otel/metrics.jsonl`, `otel/logs.jsonl`: every batch the collector received, one OTLP JSON request per line. The collector rotates them at 100 MB and keeps two weeks; rotated files have a timestamp in the name.
+- `otel/traces.jsonl`, `otel/metrics.jsonl`, `otel/logs.jsonl`: every batch the collector received, one OTLP JSON request per line. The collector rotates them at 100 MB and keeps 20 files or two weeks of each, whichever is less, since the Box has 14 GB free; rotated files have a timestamp in the name.
 - `errors.sqlite`: the error groups (`errors`) and their latest 50 occurrences each (`occurrences`).
 
 ## Error groups

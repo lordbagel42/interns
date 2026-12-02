@@ -10,3 +10,4 @@ mail/.wrangler/
 sites/.wrangler/
 sites/.dev.vars
 mail/.dev.vars
+collector/otelcol-contrib
