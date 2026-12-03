@@ -43,7 +43,7 @@ exec $PGBIN/postgres -D $PGDATA -k /var/run/postgresql
 PG
 sudo chmod +x /usr/local/bin/intern-postgres
 sprite-env services create postgres --cmd /usr/local/bin/intern-postgres --no-stream >/dev/null
-sprite-env services create redis --cmd /usr/bin/redis-server --args "--save,,--dir,/tmp" --no-stream >/dev/null
+sprite-env services create redis --cmd /usr/bin/redis-server --args "--save,,--dir,/tmp,--bind,127.0.0.1" --no-stream >/dev/null
 for _ in $(seq 1 30); do "$PGBIN/pg_isready" -q -h 127.0.0.1 && break; sleep 0.5; done
 createdb -h 127.0.0.1 sprite 2>/dev/null || true
 echo 'export PGUSER=sprite DATABASE_URL=postgres://sprite@127.0.0.1/sprite REDIS_URL=redis://127.0.0.1:6379' |
