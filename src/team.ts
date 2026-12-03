@@ -42,6 +42,9 @@ export const makeTeams = Effect.gen(function* () {
 	/** Whether each working intern has called hand_in in their current run, from HR's record of it, by number. */
 	const handIns = new Map<number, () => boolean>();
 
+	/** The input that starts an intern's run, as opposed to a message steered into it. */
+	const runInput = /What HR understood the task to be|You've been rehired|You're still here/;
+
 	/** An intern's team, them included, coordinator first. */
 	const crewOf = (intern: Intern) => (intern.team === null ? Effect.succeed([intern]) : interns.onTeam(intern.team));
 
@@ -110,15 +113,23 @@ export const makeTeams = Effect.gen(function* () {
 							handIns.get(i.number)?.() ||
 							Effect.runPromise(
 								office.timeline(i.conversationId).pipe(
-									Effect.map((steps) => steps.findLast((s) => s.kind === "tool")?.name === "hand_in"),
+									Effect.map((steps) => {
+										// A hand_in after the run's own input counts, even when the intern said something since.
+										const handIn = steps.findLastIndex((s) => s.kind === "tool" && s.name === "hand_in");
+										const task = steps.findLastIndex((s) => s.kind === "input" && runInput.test(s.text));
+										return handIn > task;
+									}),
 									Effect.orElseSucceed(() => false),
 								),
 							),
 					),
 				);
 				const mates = working.filter((_, n) => !handedIn[n]);
-				for (const mate of mates)
-					await Effect.runPromise(office.steer(mate.conversationId, `[Team] ${intern.name}: ${request.text}`));
+				await Promise.all(
+					mates.map((mate) =>
+						Effect.runPromise(office.steer(mate.conversationId, `[Team] ${intern.name}: ${request.text}`)),
+					),
+				);
 				return mates.length > 0
 					? `Sent to ${mates.map((i) => i.name).join(", ")}.`
 					: "Posted on the board. No teammate is working now.";
