@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { board as openBoard } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
-import { Effect, Semaphore } from "effect";
+import { Effect, Ref, Semaphore } from "effect";
 import { AppConfig } from "./config.ts";
 import { type Intern, Interns } from "./db.ts";
 import { Office, type TeamRequest } from "./office.ts";
@@ -38,6 +38,9 @@ export const makeTeams = Effect.gen(function* () {
 	const slack = yield* Slack;
 	/** Teams' channels and task lists, on the front desk's volume. Interns reach it only through their tools. */
 	const teamBoard = openBoard({ backend: local({ dir: `${dataDir}/board` }) });
+
+	/** Whether each working intern has called hand_in in their current run, from HR's record of it, by number. */
+	const handIns = new Map<number, () => boolean>();
 
 	/** An intern's team, them included, coordinator first. */
 	const crewOf = (intern: Intern) => (intern.team === null ? Effect.succeed([intern]) : interns.onTeam(intern.team));
@@ -82,7 +85,11 @@ export const makeTeams = Effect.gen(function* () {
 				);
 
 	/** Does one thing on the intern's team board, as them, and says how it went. */
-	const teamwork = (intern: Intern) => async (request: TeamRequest) => {
+	const teamwork = <A>(intern: Intern, handedIn: Ref.Ref<A | undefined>) => {
+		handIns.set(intern.number, () => Effect.runSync(Ref.get(handedIn)) !== undefined);
+		return teamAction(intern);
+	};
+	const teamAction = (intern: Intern) => async (request: TeamRequest) => {
 		const crew = await Effect.runPromise(crewOf(intern));
 		const me = teamBoard.as(`intern-${intern.number}`);
 		const channel = boardChannel(intern);
@@ -96,14 +103,17 @@ export const makeTeams = Effect.gen(function* () {
 				await me.post(channel, request.text);
 				const working = crew.filter((i) => i.number !== intern.number && i.status === "working");
 				// A teammate who has handed in waits for their thread, not the team: a broadcast would wake them for nothing.
+				// HR's record has a hand-in the moment it happens; the transcript's survives a restart.
 				const handedIn = await Promise.all(
-					working.map((i) =>
-						Effect.runPromise(
-							office.timeline(i.conversationId).pipe(
-								Effect.map((steps) => steps.findLast((s) => s.kind === "tool")?.name === "hand_in"),
-								Effect.orElseSucceed(() => false),
+					working.map(
+						(i) =>
+							handIns.get(i.number)?.() ||
+							Effect.runPromise(
+								office.timeline(i.conversationId).pipe(
+									Effect.map((steps) => steps.findLast((s) => s.kind === "tool")?.name === "hand_in"),
+									Effect.orElseSucceed(() => false),
+								),
 							),
-						),
 					),
 				);
 				const mates = working.filter((_, n) => !handedIn[n]);

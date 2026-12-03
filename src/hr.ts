@@ -313,7 +313,7 @@ export class Hr extends Context.Service<
 							}),
 						),
 					recall: (question) => Effect.runPromise(memory.recall(question)),
-					team: teamwork(intern),
+					team: teamwork(intern, handedIn),
 					hireTeammate: hireTeammate(intern),
 					askEngineer: (question, context, big) => inOrder(consult(intern, desk, question, context, big)),
 					share: (filename, data, comment) =>
