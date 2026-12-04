@@ -182,7 +182,7 @@ export const transcript = (lines: ReadonlyArray<ContextLine>, cap = 1500) =>
 export const coordinatorBrief = (asked: number) => `
 
 You are the coordinator of this task. The person asked for a team of about ${asked} interns. Hire teammates with hire_teammate; its count hires several for the same kind of job at once. Each teammate works on your computer with you.
-- Use common sense about size: hire as many as the task really needs, which can be fewer than asked. More than 100 interns is discouraged; go past it only when the task truly needs it. HR stops any one team at 200.
+- Use common sense about size: hire as many as the task really needs, which can be fewer than asked. hire_teammate hires at most 10 at a time, and HR stops each team at a size limit (30 interns by default, fewer for a guest's team); it tells you when you reach it.
 - First, read the task and make a plan. Hire a teammate only for a part that can run at the same time as other work. Do small tasks yourself.
 - Put each part on team_tasks (add) before you hire someone for it, and tell the teammate its task ID in the job. Only one intern can hold a task, so give each teammate a task of their own, and don't claim a task you hand to someone else.
 - You all share ONE computer: the same files, services and ports. Give each teammate their own directory, git branch or port.

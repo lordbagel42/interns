@@ -30,6 +30,8 @@ export const settingsFile = (dataDir: string) => `${dataDir}/settings.env`;
  * an intern early or let one go for a desk; AUTO_JOIN_USERS may get HR into a channel it is not in by saying "intern"
  * there (unset: the maintainer; empty: nobody); INTERN_BROADCASTS=false stops interns' @channel, @here and @everyone pings;
  * DM_BLACKLIST adds the member IDs nobody may send a direct message to; the members of the staff user group are always blocked.
+ * BANNED_USERS may not hire, rehire, or message or steer interns, and their teams hire no more (the maintainer never is).
+ * TEAM_LIMIT (default 30) and GUEST_TEAM_LIMIT (default 5) cap how many interns one team ever has, its lead included.
  */
 export const makeAccess = (dataDir: string, maintainer: string) => {
 	const setting = (name: string) => {
@@ -46,7 +48,19 @@ export const makeAccess = (dataDir: string, maintainer: string) => {
 		const list = ids("HIRE_USERS");
 		return list.length === 0 || user === maintainer || list.includes(user);
 	};
+	const limit = (name: string, fallback: number) => {
+		const n = Number.parseInt(setting(name) ?? "", 10);
+		return Number.isFinite(n) && n >= 1 ? n : fallback;
+	};
 	return {
+		/** Banned: HR declines everything they ask of it or its interns. */
+		banned: (user: string) => user !== maintainer && ids("BANNED_USERS").includes(user),
+		/** The member IDs on BANNED_USERS. */
+		bannedUsers: () => ids("BANNED_USERS").filter((id) => id !== maintainer),
+		/** The whitelist's member IDs, the maintainer included; empty when the whitelist is off. */
+		whitelist: () => (ids("HIRE_USERS").length === 0 ? [] : [maintainer, ...ids("HIRE_USERS")]),
+		/** The most interns one team may ever have: TEAM_LIMIT, or GUEST_TEAM_LIMIT for a guest's team. */
+		teamLimit: (guest: boolean) => (guest ? limit("GUEST_TEAM_LIMIT", 5) : limit("TEAM_LIMIT", 30)),
 		/** On the whitelist: may hire and let an intern go for a desk. */
 		whitelisted,
 		canHire: (user: string) => whitelisted(user) || setting("GUEST_HIRING")?.trim().toLowerCase() === "true",

@@ -1,5 +1,6 @@
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Ref, Schedule, Semaphore } from "effect";
 import { BackOffice } from "./back-office.ts";
+import { makeBanGate } from "./banned.ts";
 import {
 	BACK_FROM_RESTART,
 	REPLY_PROMPT,
@@ -118,7 +119,7 @@ export class Hr extends Context.Service<
 			const desks = yield* makeDesks;
 			const { claimDesk } = desks;
 			const { board, teamwork, roster, matesOf } = yield* makeTeams;
-			const { elsewhere, remember, rememberPost, unsend, postElsewhere } = yield* makeElsewhere;
+			const { elsewhere, replyElsewhere, remember, rememberPost, unsend, postElsewhere } = yield* makeElsewhere;
 			const { report, bugreport, exitInterview } = yield* makeReporter(watchUrl, stints);
 			const { nextNumber, cast, onboard, onboardingFailed } = yield* makeOnboarding(watchUrl);
 			const { waitlist, letGo } = yield* makeWaitlist({ onShift, lingering, stints, dismiss });
@@ -538,6 +539,7 @@ export class Hr extends Context.Service<
 
 			const { wake, wakeDue } = yield* makeLeaves({ claimDesk, withSeat, shift });
 
+			const banGate = yield* makeBanGate;
 			const recover = makeRecover({
 				interns,
 				desks,
@@ -560,6 +562,8 @@ export class Hr extends Context.Service<
 					);
 				// Channels with a banned name (announce, bulletin, construct) are off limits: no hires, no replies, nothing.
 				if (yield* slack.offLimits(event.channel)) return yield* decide("banned channel name");
+				const banned = yield* banGate(event, user, threadTs);
+				if (banned) return yield* decide(banned);
 				// A mention in a channel HR is not in yet (Slack invites the app that way) must join first: reading the message
 				// back and posting the welcome need the membership, or the request gets no intern.
 				yield* slack.join(event.channel);
@@ -712,29 +716,8 @@ export class Hr extends Context.Service<
 				}
 
 				// A reply where an intern posted with the message tool goes to that intern while they're on the clock.
-				const away = elsewhere.get(
-					event.thread_ts
-						? `${event.channel}:${event.thread_ts}`
-						: `${event.channel}:${event.channel_type === "im" ? "dm" : ""}`,
-				);
-				if (away !== undefined) {
-					const intern = Option.getOrUndefined(yield* interns.byNumber(away));
-					if (intern?.status === "working" && (yield* slack.confirm(event))) {
-						const who = yield* slack.userName(user);
-						const url = (yield* slack.permalink(event.channel, event.ts)) ?? event.channel;
-						const note = `[Slack, outside your thread] ${who} replied to your message (${url}):\n${text}\n(Answer with the message tool and that link, if it needs an answer.)`;
-						const mailbox = lingering.get(intern.number);
-						if (mailbox)
-							yield* Queue.offer(
-								mailbox,
-								`${note}\nYou're still here after handing in: do what it needs, then call hand_in again.`,
-							);
-						else if (!(yield* office.steer(intern.conversationId, note)))
-							return yield* decide(`${badge(personaOf(intern))} could not be steered with a reply elsewhere`);
-						yield* slack.react(event.channel, event.ts, "eyes");
-						return yield* decide(`reply elsewhere passed to ${badge(personaOf(intern))}`);
-					}
-				}
+				const passed = yield* replyElsewhere(event, lingering);
+				if (passed) return yield* decide(passed);
 
 				// Only a message that opens with "rehire" (after "intern", "HR" or "please") is a rehire; "i can rehire them" is just talk.
 				const rehireMatch =

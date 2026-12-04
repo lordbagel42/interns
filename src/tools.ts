@@ -465,7 +465,7 @@ export const internTools = (office: {
 			count: opt(
 				int({
 					description:
-						"How many interns to hire for this same job, each in their own directory or with their own share of it. Default 1, at most 100 per call.",
+						"How many interns to hire for this same job, each in their own directory or with their own share of it. Default 1, at most 10 per call; HR caps each team's size.",
 				}),
 			),
 		}),

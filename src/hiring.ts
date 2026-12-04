@@ -1,5 +1,6 @@
 import { Effect, Fiber, Option, Semaphore } from "effect";
 import { assignment, coordinatorBrief, STINT_START, teammateBrief } from "./briefs.ts";
+import { AppConfig } from "./config.ts";
 import { type Desk, type Intern, Interns, personaOf } from "./db.ts";
 import { Mailroom } from "./mailroom.ts";
 import { Memory } from "./memory.ts";
@@ -8,9 +9,6 @@ import { badge, badgeCard, onboarding, type Persona, welcomeBack } from "./perso
 import { watchLink } from "./progress.ts";
 import { type ContextLine, type MessageEvent, Slack } from "./slack.ts";
 import { count } from "./telemetry.ts";
-
-/** The most interns one team may ever have, its lead included. */
-const TEAM_CEILING = 200;
 
 /** Hiring: a new intern or team for a request, a rehire, and a coordinator's hire_teammate. */
 export const makeHiring = (hr: {
@@ -42,6 +40,13 @@ export const makeHiring = (hr: {
 		const memory = yield* Memory;
 		const office = yield* Office;
 		const slack = yield* Slack;
+		const { access } = yield* AppConfig;
+		/** Whether one of `ids` is who a team's lead works for; interns keep the requester's Slack name, not their ID. */
+		const startedByOneOf = (lead: Intern, ids: ReadonlyArray<string>) =>
+			Effect.map(
+				Effect.forEach(ids, (id) => slack.userName(id)),
+				(names) => names.includes(lead.requester),
+			);
 		const { watchUrl, nextNumber, cast, onboard, claimDesk, roster, onboarded, shift } = hr;
 
 		/** What HR remembers that could help with a task, as a section for the intern's assignment. */
@@ -246,12 +251,18 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 				if (!coordinator) return "HR could not find your team's coordinator. Do that part yourself.";
 				// An intern hired before every hire led a team becomes their own team's lead on their first hire.
 				if (coordinator.team === null) yield* interns.update(coordinator.number, { team: coordinator.number });
-				// A backstop against a lead hiring in a loop ("hire and fire interns until you can't" hired 542): past
-				// TEAM_CEILING interns ever on one team, every hire is refused. The brief already discourages more than 100.
-				const left = TEAM_CEILING - (yield* interns.onTeam(coordinator.number)).length;
+				// A backstop against a lead hiring in a loop ("hire and fire interns until you can't" hired 541): a team that
+				// a banned person started hires no one, and past TEAM_LIMIT interns ever on one team (GUEST_TEAM_LIMIT for a
+				// guest's), every hire is refused.
+				if (yield* startedByOneOf(coordinator, access.bannedUsers()))
+					return "HR does not hire for this team any more. Do the rest yourself or hand in.";
+				const whitelist = access.whitelist();
+				const guest = whitelist.length > 0 && !(yield* startedByOneOf(coordinator, whitelist));
+				const ceiling = access.teamLimit(guest);
+				const left = ceiling - (yield* interns.onTeam(coordinator.number)).length;
 				if (left <= 0)
-					return `Your team already had ${TEAM_CEILING} interns, which is HR's limit for one team. Do the rest yourself or hand in.`;
-				const n = Math.max(1, Math.min(Math.round(count), 100, left));
+					return `Your team already had ${ceiling} interns, which is HR's limit for one team. Do the rest yourself or hand in.`;
+				const n = Math.max(1, Math.min(Math.round(count), 10, left));
 				const hired = (yield* Effect.all(
 					Array.from({ length: n }, () => hireOne(coordinator, job)),
 					{ concurrency: 10 },

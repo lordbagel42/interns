@@ -1,11 +1,14 @@
-import { Effect } from "effect";
-import { type Intern, personaOf } from "./db.ts";
+import { Effect, Option, Queue } from "effect";
+import { type Intern, Interns, personaOf } from "./db.ts";
+import { Office } from "./office.ts";
 import { badge } from "./persona.ts";
-import { Slack } from "./slack.ts";
+import { type MessageEvent, Slack } from "./slack.ts";
 
 /** Interns' messages outside their own thread: the message and unsend tools, and where replies to them come from. */
 export const makeElsewhere = Effect.gen(function* () {
 	const slack = yield* Slack;
+	const interns = yield* Interns;
+	const office = yield* Office;
 
 	/** Threads and DMs where an intern posted with the message tool, by channel:ts (or channel:dm), so replies reach them. */
 	const elsewhere = new Map<string, number>();
@@ -84,5 +87,34 @@ export const makeElsewhere = Effect.gen(function* () {
 			),
 		);
 
-	return { elsewhere, remember, rememberPost, unsend, postElsewhere };
+	/**
+	 * A reply where an intern posted with the message tool goes to that intern while they're on the clock: to their
+	 * mailbox when they linger after handing in, else as a steer. Returns what HR did, or undefined when it is no such reply.
+	 */
+	const replyElsewhere = (event: MessageEvent, lingering: ReadonlyMap<number, Queue.Queue<string>>) =>
+		Effect.gen(function* () {
+			const away = elsewhere.get(
+				event.thread_ts
+					? `${event.channel}:${event.thread_ts}`
+					: `${event.channel}:${event.channel_type === "im" ? "dm" : ""}`,
+			);
+			if (away === undefined) return undefined;
+			const intern = Option.getOrUndefined(yield* interns.byNumber(away));
+			if (intern?.status !== "working" || !(yield* slack.confirm(event))) return undefined;
+			const who = yield* slack.userName(event.user ?? "");
+			const url = (yield* slack.permalink(event.channel, event.ts)) ?? event.channel;
+			const note = `[Slack, outside your thread] ${who} replied to your message (${url}):\n${event.text ?? ""}\n(Answer with the message tool and that link, if it needs an answer.)`;
+			const mailbox = lingering.get(intern.number);
+			if (mailbox)
+				yield* Queue.offer(
+					mailbox,
+					`${note}\nYou're still here after handing in: do what it needs, then call hand_in again.`,
+				);
+			else if (!(yield* office.steer(intern.conversationId, note)))
+				return `${badge(personaOf(intern))} could not be steered with a reply elsewhere`;
+			yield* slack.react(event.channel, event.ts, "eyes");
+			return `reply elsewhere passed to ${badge(personaOf(intern))}`;
+		});
+
+	return { elsewhere, replyElsewhere, remember, rememberPost, unsend, postElsewhere };
 });
