@@ -23,7 +23,7 @@ import { decodeTrigger, describeWait, encodeTrigger, parseLeave } from "./leave.
 import { makeLeaves } from "./leaves.ts";
 import { Llm } from "./llm.ts";
 import { Memory } from "./memory.ts";
-import { type HandIn, Office, type OfficeError, type RunOutcome, type Desk as Tools } from "./office.ts";
+import { Office, type OfficeError, type RunOutcome, type Desk as Tools } from "./office.ts";
 import { makeOnboarding } from "./onboarding.ts";
 import { badge } from "./persona.ts";
 import { lingerNotice, planBlocks, watchLink } from "./progress.ts";
@@ -153,7 +153,8 @@ export class Hr extends Context.Service<
 						? (yield* history).findLast((s) => s.kind === "input" && runInput.test(s.text))?.at
 						: undefined) ?? Date.now();
 				stints.set(intern.number, start);
-				const handedIn = yield* Ref.make<HandIn | undefined>(undefined);
+				// A run rejoined after a restart may have handed in already; team broadcasts check this to skip them.
+				const handedIn = yield* Ref.make(input === undefined ? handInOf(yield* history, start) : undefined);
 				// The intern's thinking steps, as one plan block in the thread that follows along while they work.
 				const watch = watchLink(watchUrl(intern), p.name);
 				const working = `${p.name} is working…`;
