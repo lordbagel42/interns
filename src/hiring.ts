@@ -9,6 +9,9 @@ import { watchLink } from "./progress.ts";
 import { type ContextLine, type MessageEvent, Slack } from "./slack.ts";
 import { count } from "./telemetry.ts";
 
+/** The most interns one team may ever have, its lead included. */
+const TEAM_CEILING = 200;
+
 /** Hiring: a new intern or team for a request, a rehire, and a coordinator's hire_teammate. */
 export const makeHiring = (hr: {
 	readonly watchUrl: (intern: Intern) => string;
@@ -243,7 +246,12 @@ ${team?.brief ?? `The task is in the Slack thread; ask ${coordinator.name} with 
 				if (!coordinator) return "HR could not find your team's coordinator. Do that part yourself.";
 				// An intern hired before every hire led a team becomes their own team's lead on their first hire.
 				if (coordinator.team === null) yield* interns.update(coordinator.number, { team: coordinator.number });
-				const n = Math.max(1, Math.min(Math.round(count), 100));
+				// A backstop against a lead hiring in a loop ("hire and fire interns until you can't" hired 542): past
+				// TEAM_CEILING interns ever on one team, every hire is refused. The brief already discourages more than 100.
+				const left = TEAM_CEILING - (yield* interns.onTeam(coordinator.number)).length;
+				if (left <= 0)
+					return `Your team already had ${TEAM_CEILING} interns, which is HR's limit for one team. Do the rest yourself or hand in.`;
+				const n = Math.max(1, Math.min(Math.round(count), 100, left));
 				const hired = (yield* Effect.all(
 					Array.from({ length: n }, () => hireOne(coordinator, job)),
 					{ concurrency: 10 },
